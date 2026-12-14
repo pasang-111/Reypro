@@ -23,7 +23,14 @@ type Preview = {
   colour: { id: number; name: string; group: string; state: State };
   lump_sum: number;
   lump_sum_shared: boolean;
-  products: { id: number; name: string; sku: string; state: State; model_price: number | null }[];
+  products: {
+    id: number;
+    name: string;
+    sku: string;
+    state: State;
+    model_price: number | null;
+    image?: string | null;
+  }[];
   totals: { included: number; upgrade: number; unavailable: number };
 };
 type Variation = { colour_total?: number; model_total?: number; total_incl_gst?: number };
@@ -149,54 +156,72 @@ export default function ColourStudioPage() {
           {[1, 2, 3, 4, 5].map((i) => <div key={i} className="h-40 animate-pulse rounded-2xl bg-stone-100" />)}
         </div>
       ) : groups.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-stone-300 bg-white/60 px-6 py-14 text-center">
-          <div className="text-sm font-semibold text-stone-800">No colour options available for your package</div>
-          <p className="mt-1 text-sm text-stone-500">The office sets finishes and prices per inclusion package.</p>
+        <div className="rounded-2xl border bg-white p-8 text-center shadow-sm">
+          <p className="text-stone-600">No colour groups are available for your package yet.</p>
           <button type="button" onClick={() => router.push("/client/marketplace")}
             className="mt-4 rounded-xl border border-stone-200 px-4 py-2 text-sm font-semibold">Continue to products</button>
         </div>
       ) : (
-        <div className="grid gap-8 lg:grid-cols-[1fr_20rem]">
+        <div className="grid gap-8 lg:grid-cols-[1fr_320px]">
           <div className="space-y-8">
             {groups.map((g) => {
               const conf = confirmedFor(g.key);
               const locked = !!conf && !changing[g.key];
-              const sel = picked[g.key] ?? conf?.finish_id;
-              const choice = g.options.find((o) => o.id === sel);
+              const choiceId = locked ? conf!.finish_id : picked[g.key];
+              const choice = g.options.find((o) => o.id === choiceId) || null;
               return (
-                <section key={g.key}>
-                  <div className="mb-3 flex flex-wrap items-center gap-3">
-                    <h2 className="text-lg font-semibold">{g.name}</h2>
+                <section key={g.key} className="rounded-2xl border bg-white p-5 shadow-sm">
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-semibold text-stone-900">{g.name}</h2>
+                      {conf && (
+                        <p className="mt-0.5 text-xs text-stone-500">
+                          Confirmed: <b>{conf.colour_name}</b>
+                          {conf.lump_sum > 0 ? ` · ${formatMoney(conf.lump_sum)}` : " · included"}
+                        </p>
+                      )}
+                    </div>
                     {conf && (
-                      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
-                        Confirmed: {conf.colour_name} · {conf.lump_sum > 0 ? `+${formatMoney(conf.lump_sum)}` : "no charge"}
-                      </span>
-                    )}
-                    {conf && (
-                      <button type="button" className="ml-auto text-xs font-semibold text-stone-600 underline"
-                        onClick={() => setChanging((x) => ({ ...x, [g.key]: !x[g.key] }))}>
-                        {changing[g.key] ? "Cancel" : "Change colour"}
+                      <button type="button" onClick={() => setChanging((x) => ({ ...x, [g.key]: !x[g.key] }))}
+                        className="text-xs font-semibold text-stone-600 underline">
+                        {changing[g.key] ? "Cancel change" : "Change colour"}
                       </button>
                     )}
                   </div>
-                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                     {g.options.map((c) => {
-                      const active = sel === c.id;
-                      const unavailable = c.status === "unavailable";
+                      const selected = choiceId === c.id;
+                      const isUnavailable = c.status === "unavailable";
                       return (
-                        <button key={c.id} type="button" disabled={unavailable || locked}
+                        <button
+                          key={c.id}
+                          type="button"
+                          disabled={locked || isUnavailable || saving}
                           onClick={() => pick(g.key, c)}
                           className={cn(
-                            "relative overflow-hidden rounded-2xl border-2 bg-white text-left shadow-sm transition",
-                            unavailable && "cursor-not-allowed opacity-50 grayscale",
-                            active ? "border-[var(--rc-gold)] ring-2 ring-[var(--rc-gold)]/30" : "border-stone-200 hover:border-stone-300")}>
-                          <div className="aspect-[4/3]" style={{ background: c.swatch || "#e7e5e4" }} />
-                          <div className="p-3">
-                            <div className="font-semibold text-stone-900">{c.name}</div>
-                            <div className={cn("mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-bold",
-                              unavailable ? "bg-stone-200 text-stone-600"
-                                : c.status === "upgrade" ? "bg-orange-100 text-orange-700" : "bg-emerald-100 text-emerald-700")}>
-                              {unavailable ? "Unavailable" : c.status === "upgrade" ? `Upgrade +${formatMoney(c.price || 0)}` : "Included"}
+                            "relative flex flex-col overflow-hidden rounded-xl border text-left transition",
+                            selected ? "border-[var(--rc-gold)] ring-2 ring-[var(--rc-gold)]/30" : "border-stone-200 hover:border-stone-300",
+                            (locked || isUnavailable) && "opacity-60",
+                          )}
+                        >
+                          <div
+                            className="h-16 w-full"
+                            style={{ background: c.swatch || "#e7e5e4" }}
+                          />
+                          <div className="flex flex-1 flex-col gap-1 p-3">
+                            <span className="text-sm font-semibold text-stone-900">{c.name}</span>
+                            <div className="mt-auto flex items-center justify-between gap-2">
+                              <span className={cn(
+                                "text-xs font-semibold",
+                                isUnavailable ? "text-stone-400" : (c.price || 0) > 0 ? "text-orange-600" : "text-emerald-700",
+                              )}>
+                                {isUnavailable ? "Not available" : (c.price || 0) > 0 ? `+${formatMoney(c.price || 0)}` : "Included"}
+                              </span>
+                              {selected && !isUnavailable && (
+                                <span className="rounded-full bg-[var(--rc-gold)]/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-stone-800">
+                                  Selected
+                                </span>
+                              )}
                             </div>
                           </div>
                         </button>
@@ -239,12 +264,12 @@ export default function ColourStudioPage() {
                   <b>{preview.colour.name}</b> · {preview.lump_sum_shared ? "colour charge already covered by a matching group"
                     : preview.lump_sum > 0 ? `one-time ${formatMoney(preview.lump_sum)} incl. GST` : "no colour charge"}
                 </div>
-                <div className="mt-2 flex gap-2 text-[11px] font-semibold">
+                <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
                   <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-700">{preview.totals.included} included</span>
                   <span className="rounded bg-orange-100 px-1.5 py-0.5 text-orange-700">{preview.totals.upgrade} upgrade</span>
                   <span className="rounded bg-stone-200 px-1.5 py-0.5 text-stone-600">{preview.totals.unavailable} n/a</span>
                 </div>
-                <ul className="mt-3 max-h-96 space-y-1.5 overflow-auto pr-1 text-sm">
+                <ul className="mt-3 max-h-[28rem] space-y-2 overflow-y-auto text-sm">
                   {preview.products.map((p) => (
                     <li key={p.id} className="flex items-center justify-between gap-2">
                       {p.image && <img src={mediaUrl(p.image)} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover" />}
