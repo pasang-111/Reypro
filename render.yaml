@@ -1,13 +1,12 @@
-# ReyPro — Render Blueprint
+# ReyPro — Render Blueprint (fixed DB DNS)
 # https://render.com/docs/blueprint-spec
 #
-# After first deploy:
-#   1. Set EMAIL_HOST_USER + EMAIL_HOST_PASSWORD (GSuite App Password) in dashboard
-#   2. Set CORS / FRONTEND_URL to your Vercel URL
-#   3. Set PUBLIC_API_URL to the web service URL Render assigned
-#
-# If DB host DNS fails, also paste Internal Database URL as DATABASE_URL
-# from the Postgres service → Connect panel.
+# IMPORTANT after first deploy (or if you see "could not translate host name dpg-…"):
+#   1. Postgres → Connect → copy "External Database URL" (full host with .region-postgres.render.com)
+#   2. Web service → Environment → set DATABASE_URL to that full URL
+#   3. Set DB_REGION to match your Postgres region (singapore | oregon | ohio | frankfurt | …)
+#   4. Set EMAIL_HOST_USER + EMAIL_HOST_PASSWORD (GSuite App Password)
+#   5. Point CORS / FRONTEND_URL at your Vercel URL
 
 databases:
   - name: reypro-db
@@ -39,13 +38,24 @@ services:
       - key: SETUP_TOKEN
         generateValue: true
 
-      # Preferred: full connection string (Render private network)
+      # Region used to expand short dpg-* hosts → dpg-*.{region}-postgres.render.com
+      - key: DB_REGION
+        value: singapore
+      - key: RENDER_REGION
+        value: singapore
+      - key: DB_SSL
+        value: "true"
+      - key: DB_SSLMODE
+        value: require
+
+      # Blueprint injects internal connection string (may use short host).
+      # App expands short hosts automatically. If DNS still fails, overwrite
+      # DATABASE_URL in the dashboard with External Database URL from Connect.
       - key: DATABASE_URL
         fromDatabase:
           name: reypro-db
           property: connectionString
 
-      # Also expose parts (optional / debugging)
       - key: DB_HOST
         fromDatabase:
           name: reypro-db
