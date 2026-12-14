@@ -1,20 +1,20 @@
 # ReyPro — Render Blueprint
-# Docs: https://render.com/docs/blueprint-spec
-#
-# Deploy: Render Dashboard → New → Blueprint → connect this repo
-# (set Root Directory to the folder that contains this file if needed)
+# https://render.com/docs/blueprint-spec
 #
 # After first deploy:
-#   1. Set EMAIL_* (GSuite App Password) and SECRET_KEY in the dashboard if not set below
-#   2. Point Vercel NEXT_PUBLIC_API_URL at the web service URL
-#   3. Update CORS_ALLOWED_ORIGINS / CSRF_TRUSTED_ORIGINS / FRONTEND_URL to your Vercel URL
-#   4. Admin → Brands → logo URL + support email per company
+#   1. Set EMAIL_HOST_USER + EMAIL_HOST_PASSWORD (GSuite App Password) in dashboard
+#   2. Set CORS / FRONTEND_URL to your Vercel URL
+#   3. Set PUBLIC_API_URL to the web service URL Render assigned
+#
+# If DB host DNS fails, also paste Internal Database URL as DATABASE_URL
+# from the Postgres service → Connect panel.
 
 databases:
   - name: reypro-db
     plan: basic-256mb
     databaseName: reypro
     user: reypro
+    region: singapore
 
 services:
   - type: web
@@ -38,6 +38,14 @@ services:
         generateValue: true
       - key: SETUP_TOKEN
         generateValue: true
+
+      # Preferred: full connection string (Render private network)
+      - key: DATABASE_URL
+        fromDatabase:
+          name: reypro-db
+          property: connectionString
+
+      # Also expose parts (optional / debugging)
       - key: DB_HOST
         fromDatabase:
           name: reypro-db
@@ -58,9 +66,9 @@ services:
         fromDatabase:
           name: reypro-db
           property: password
-      # Replace with your real hosts after first deploy
+
       - key: ALLOWED_HOSTS
-        value: reypro-api.onrender.com
+        value: ".onrender.com"
       - key: CORS_ALLOWED_ORIGINS
         value: https://your-app.vercel.app
       - key: CSRF_TRUSTED_ORIGINS
@@ -71,7 +79,7 @@ services:
         value: https://your-app.vercel.app
       - key: PUBLIC_API_URL
         value: https://reypro-api.onrender.com
-      # GSuite / Google Workspace SMTP — set App Password in dashboard (sync: false)
+
       - key: DEFAULT_FROM_EMAIL
         value: ReyPro <noreply@yourdomain.com>
       - key: EMAIL_HOST
