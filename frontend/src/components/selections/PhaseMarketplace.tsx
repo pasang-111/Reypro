@@ -1,0 +1,1006 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
+import { ProductCard, type ProductCardData } from "@/components/selections/ProductCard";
+import { apiFetch, cn, mediaUrl } from "@/lib/api";
+import {
+  SELECTION_PHASE_META,
+  phasePricingMode,
+  type SelectionPhase,
+} from "@/lib/stages";
+import type { ProjectSummary, SelectionCategory } from "@/lib/types";
+
+type PhaseAccessRow = {
+  phase: SelectionPhase;
+  state: string;
+  reason?: string;
+  is_locked?: boolean;
+};
+
+type CatalogRow = {
+  id: number;
+  name: string;
+  sku?: string;
+  supplier?: string;
+  state?: string;
+  badge?: string;
+  price_inc_gst?: number | null;
+  is_upgrade?: boolean;
+  unit_price?: number | null;
+  unit?: string;
+  display_image_url?: string;
+  image_url?: string;
+  colour_options?: string[] | string;
+  phase?: string;
+  selection_category?: number | null;
+  category_label?: string;
+  subcategory?: number | null;
+  subcategory_label?: string;
+  description?: string;
+};
+
+type SelectionRow = {
+  id: number;
+  catalog_product?: number | null;
+  subcategory?: number | null;
+  selection_category?: number | null;
+  quantity?: number;
+  colour?: string;
+  name?: string;
+  unit_price?: number | null;
+  unit?: string;
+  is_approved?: boolean;
+};
+
+type MarketProduct = ProductCardData & {
+  phase: SelectionPhase;
+  catId: number | null;
+  subId: number | null;
+  subLabel: string;
+  catLabel: string;
+};
+
+function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
+  const colours = Array.isArray(p.colour_options)
+    ? p.colour_options
+    : typeof p.colour_options === "string"
+      ? p.colour_options.split(",").map((s) => s.trim()).filter(Boolean)
+      : [];
+  const resolvedPrice =
+    p.price_inc_gst != null
+      ? Number(p.price_inc_gst)
+      : p.unit_price != null
+        ? Number(p.unit_price)
+        : null;
+  const nonPriced = phasePricingMode(phase) === "none";
+  const state = ((p as any).effective_state || p.state || (p.is_upgrade ? "upgrade" : "included")).toLowerCase();
+  const inclusion = nonPriced
+    ? "included"
+    : state === "upgrade"
+      ? "upgrade"
+      : state === "unavailable"
+        ? "unavailable"
+        : "included";
+  const price = nonPriced ? null : resolvedPrice;
+  const rawImages = Array.isArray((p as any).images) ? (p as any).images : [];
+  const images = rawImages
+    .map((im: any, i: number) => {
+      if (typeof im === "string") return { url: mediaUrl(im), colour_label: colours[i] || "", is_primary: i === 0 };
+      const url = mediaUrl(im?.url || im?.display_url || im?.image_url || "");
+      if (!url) return null;
+      return {
+        url,
+        colour_label: im?.colour_label || colours[i] || "",
+        is_primary: !!im?.is_primary || i === 0,
+        sort_order: im?.sort_order ?? i,
+      };
+    })
+    .filter(Boolean);
+  const finishOpts = Array.isArray((p as any).finish_options)
+    ? (p as any).finish_options.map((f: any) => ({
+        id: f.id ?? null,
+        name: f.name,
+        slug: f.slug,
+        swatch: f.swatch || "",
+        state: f.state || f.effective_state || "included",
+        effective_state: f.effective_state || f.state,
+        unit_price: f.unit_price ?? f.price_inc_gst ?? null,
+        price_inc_gst: f.price_inc_gst ?? f.unit_price ?? null,
+        colour_lump_sum: f.colour_lump_sum ?? null,
+        colour_state: f.colour_state ?? null,
+        variant_id: f.variant_id ?? null,
+        image_url: f.image_url ? mediaUrl(f.image_url) : "",
+      }))
+    : undefined;
+  const finishNames = finishOpts?.map((f: any) => f.name) || colours;
+
+  return {
+    id: p.id,
+    name: p.name,
+    brand: p.supplier || "",
+    imageUrl: mediaUrl(p.display_image_url || p.image_url || ""),
+    images: images.length ? images : undefined,
+    finishes: finishNames.length ? finishNames : undefined,
+    finishOptions: finishOpts,
+    activeColour: (p as any).confirmed_colour?.name || finishNames[0],
+    inclusion,
+    upgradePrice: inclusion === "upgrade" && price ? price : undefined,
+    colourUpgrade: !nonPriced && (p as any).colour_state === "upgrade" ? Number((p as any).colour_lump_sum || 0) : undefined,
+    sku: p.sku || "",
+    unit: p.unit || "ea",
+    specs: p.description ? [String(p.description).slice(0, 160)] : undefined,
+    description: p.description || "",
+    categoryLabel: (p.category_label || "general").toLowerCase(),
+    variant_id: (p as any).variant_id ?? null,
+    phase,
+    catId: p.selection_category ?? null,
+    subId: p.subcategory ?? null,
+    subLabel: p.subcategory_label || "",
+    catLabel: p.category_label || "",
+  };
+}
+
+export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
+  const meta = SELECTION_PHASE_META[phase];
+  const [projectId, setProjectId] = useState<number | null>(null);
+  const [access, setAccess] = useState<PhaseAccessRow[]>([]);
+  const [products, setProducts] = useState<MarketProduct[]>([]);
+  const [categories, setCategories] = useState<SelectionCategory[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [toast, setToast] = useState<string | null>(null);
+
+  /** Navigation state – hierarchical drill-down */
+  const [activeTopId, setActiveTopId] = useState<number | null>(null);
+  const [activeSubId, setActiveSubId] = useState<number | null>(null);
+
+  /** one selection per subcategory OR (when no sub) per category.
+   *  Keys: `sub:<id>` or `cat:<id>` -> catalog product id
+   */
+  const [chosen, setChosen] = useState<Record<string, number>>({});
+  const [looseIds, setLooseIds] = useState<Set<number>>(new Set());
+  /** catalog product id -> selection line id + qty */
+  const [selectionMeta, setSelectionMeta] = useState<
+    Record<number, { selectionId: number; quantity: number; colour?: string; approved?: boolean }>
+  >({});
+  const [adding, setAdding] = useState<number | null>(null);
+  const [onlyTodo, setOnlyTodo] = useState(false);
+  const [detailId, setDetailId] = useState<number | null>(null);
+
+  function notify(msg: string, ms = 2600) {
+    setToast(msg);
+    window.setTimeout(() => setToast(null), ms);
+  }
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await apiFetch<ProjectSummary[] | { results: ProjectSummary[] }>(
+        "/api/client/projects/"
+      );
+      const projects = Array.isArray(list) ? list : list.results || [];
+      const project = projects[0];
+      if (!project) {
+        setError("No project found for your account");
+        setLoading(false);
+        return;
+      }
+      setProjectId(project.id);
+
+      const [catRes, prodRes, selRes, accessRes] = await Promise.all([
+        apiFetch<SelectionCategory[] | { results: SelectionCategory[] }>(
+          `/api/client/selection-categories/?phase=${phase}&project=${project.id}`
+        ),
+        apiFetch<CatalogRow[] | { results: CatalogRow[] }>(
+          `/api/client/catalog-products/?phase=${phase}&is_active=1&project=${project.id}`
+        ),
+        apiFetch<SelectionRow[] | { results: SelectionRow[] }>(
+          `/api/client/projects/${project.id}/selections/?phase=${phase}`
+        ),
+        apiFetch<PhaseAccessRow[] | { results: PhaseAccessRow[] }>(
+          `/api/client/projects/${project.id}/phase-access/`
+        ).catch(() =>
+          // Fail closed: if access can't be verified, only the first step stays open.
+          (["sof", "internal"] as const).map((ph, i) => ({
+            phase: ph,
+            state: i === 0 ? "open" : "locked",
+            is_locked: i !== 0,
+            reason: i === 0 ? undefined : "Couldn't verify access — please refresh.",
+          })) as any
+        ),
+      ]);
+
+      const cats = Array.isArray(catRes) ? catRes : catRes.results || [];
+      const prods = Array.isArray(prodRes) ? prodRes : prodRes.results || [];
+      const existing = Array.isArray(selRes) ? selRes : selRes.results || [];
+      const acc = Array.isArray(accessRes) ? accessRes : (accessRes as any).results || [];
+
+      setCategories(cats.filter((c) => c.is_active !== false));
+      setAccess(acc);
+
+      const mapped = prods.map((p) => mapCard(p, phase));
+      setProducts(mapped);
+
+      const nextChosen: Record<string, number> = {};
+      const loose = new Set<number>();
+      const meta: Record<number, { selectionId: number; quantity: number; colour?: string; approved?: boolean }> = {};
+      const prodById = new Map(mapped.map((p) => [Number(p.id), p]));
+      existing.forEach((row) => {
+        if (!row.catalog_product) return;
+        const pid = Number(row.catalog_product);
+        const prod = prodById.get(pid);
+        const subId = prod?.subId ?? (row.subcategory != null ? Number(row.subcategory) : null);
+        const catId = prod?.catId ?? (row.selection_category != null ? Number(row.selection_category) : null);
+        if (subId) nextChosen[`sub:${subId}`] = pid;
+        else if (catId) nextChosen[`cat:${catId}`] = pid;
+        else loose.add(pid);
+        meta[pid] = {
+          selectionId: Number(row.id),
+          quantity: Number(row.quantity ?? 1) || 1,
+          colour: row.colour || "",
+          approved: !!row.is_approved,
+        };
+      });
+      setChosen(nextChosen);
+      setLooseIds(loose);
+      setSelectionMeta(meta);
+    } catch (e) {
+      console.error(e);
+      setError(e instanceof Error ? e.message : "Failed to load marketplace");
+    } finally {
+      setLoading(false);
+    }
+  }, [phase]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  /* ---------- hierarchy helpers ---------- */
+
+  const topCategories = useMemo(
+    () =>
+      categories
+        .filter((c) => !c.parent)
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.label.localeCompare(b.label)),
+    [categories]
+  );
+
+  const subCategories = useMemo(() => {
+    if (!activeTopId) return [];
+    return categories
+      .filter((c) => c.parent === activeTopId)
+      .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.label.localeCompare(b.label));
+  }, [categories, activeTopId]);
+
+  const activeTop = topCategories.find((c) => c.id === activeTopId) || null;
+  const activeSub = subCategories.find((c) => c.id === activeSubId) || null;
+
+  /* products visible at current drill level */
+  const visibleProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return products.filter((p) => {
+      if (q) {
+        const hit =
+          p.name.toLowerCase().includes(q) ||
+          (p.brand || "").toLowerCase().includes(q) ||
+          (p.sku || "").toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      if (activeSubId) {
+        return p.subId === activeSubId;
+      }
+      if (activeTopId) {
+        // products directly under top OR under any of its subs
+        return (
+          p.catId === activeTopId ||
+          (p.subId != null && subCategories.some((s) => s.id === p.subId))
+        );
+      }
+      return true;
+    });
+  }, [products, search, activeTopId, activeSubId, subCategories]);
+
+  /* progress: one choice per subcategory, or per top category when no subs */
+  const selectionSlots = useMemo(() => {
+    const slots = new Set<string>();
+    const catsWithSubs = new Set<number>();
+    products.forEach((p) => {
+      if (p.subId) {
+        slots.add(`sub:${p.subId}`);
+        if (p.catId) catsWithSubs.add(p.catId);
+      }
+    });
+    products.forEach((p) => {
+      if (!p.subId && p.catId && !catsWithSubs.has(p.catId)) {
+        slots.add(`cat:${p.catId}`);
+      }
+    });
+    return slots;
+  }, [products]);
+
+  const doneCount = Object.keys(chosen).filter((k) => selectionSlots.has(k)).length;
+  const totalCount = selectionSlots.size;
+
+  /* ---------- choose a product ---------- */
+
+  function slotKeyFor(p: MarketProduct): string | null {
+    if (p.subId) return `sub:${p.subId}`;
+    if (p.catId) return `cat:${p.catId}`;
+    return null;
+  }
+
+  async function choose(p: MarketProduct) {
+    if (!projectId) return;
+    const accessRow = access.find((a) => a.phase === phase);
+    const isLocked = accessRow?.state === "locked" || accessRow?.is_locked;
+    if (isLocked) {
+      notify(accessRow?.reason || "This phase is locked until the previous phase is approved.", 4200);
+      return;
+    }
+    const pid = Number(p.id);
+    const slot = slotKeyFor(p);
+    const prevChosen = chosen;
+    const prevLoose = looseIds;
+    const prevMeta = selectionMeta;
+
+    if (slot && chosen[slot] === pid) {
+      // Already selected → treat as no-op (user should use Unselect)
+      notify(`${p.name} is already selected. Use Unselect to remove it.`);
+      return;
+    }
+
+    if (slot) {
+      setChosen({ ...chosen, [slot]: pid });
+    } else {
+      if (looseIds.has(pid)) {
+        notify(`${p.name} is already selected`);
+        return;
+      }
+      setLooseIds(new Set(looseIds).add(pid));
+    }
+
+    setAdding(pid);
+    try {
+      await apiFetch(`/api/client/projects/${projectId}/selections/`, {
+        method: "POST",
+        body: JSON.stringify({
+          catalog_product: p.id,
+          name: p.name,
+          product_code: p.sku,
+          colour: p.activeColour || "",
+          quantity: 1,
+          phase,
+          selection_category: p.catId,
+          subcategory: p.subId,
+          unit_price: p.upgradePrice ?? null,
+          image_url: p.imageUrl || "",
+          supplier: p.brand || "",
+        }),
+      });
+      const replaced = slot && prevChosen[slot] && prevChosen[slot] !== pid
+        ? " (replaced your earlier choice)"
+        : "";
+      notify(`Selected ${p.name}${replaced}`);
+      await load();
+    } catch (e) {
+      console.error(e);
+      setChosen(prevChosen);
+      setLooseIds(prevLoose);
+      setSelectionMeta(prevMeta);
+      notify(e instanceof Error ? e.message : "Could not save your selection", 4200);
+    } finally {
+      setAdding(null);
+    }
+  }
+
+  async function unselect(p: MarketProduct) {
+    if (!projectId) return;
+    const accessRow = access.find((a) => a.phase === phase);
+    const isLocked = accessRow?.state === "locked" || accessRow?.is_locked;
+    if (isLocked) {
+      notify(accessRow?.reason || "This phase is locked.", 4200);
+      return;
+    }
+    const pid = Number(p.id);
+    const meta = selectionMeta[pid];
+    if (meta?.approved) {
+      notify("This selection is approved and cannot be changed.");
+      return;
+    }
+    const slot = slotKeyFor(p);
+    const prevChosen = chosen;
+    const prevLoose = looseIds;
+    const prevMeta = selectionMeta;
+
+    // Optimistic
+    if (slot) {
+      const next = { ...chosen };
+      if (next[slot] === pid) delete next[slot];
+      setChosen(next);
+    } else {
+      const next = new Set(looseIds);
+      next.delete(pid);
+      setLooseIds(next);
+    }
+    const nextMeta = { ...selectionMeta };
+    delete nextMeta[pid];
+    setSelectionMeta(nextMeta);
+
+    setAdding(pid);
+    try {
+      await apiFetch(`/api/client/projects/${projectId}/selections/`, {
+        method: "DELETE",
+        body: JSON.stringify({
+          catalog_product: pid,
+          selection_id: meta?.selectionId,
+          subcategory: p.subId,
+          selection_category: p.catId,
+        }),
+      });
+      notify(`Removed ${p.name}`);
+      await load();
+    } catch (e) {
+      console.error(e);
+      setChosen(prevChosen);
+      setLooseIds(prevLoose);
+      setSelectionMeta(prevMeta);
+      notify(e instanceof Error ? e.message : "Could not unselect", 4200);
+    } finally {
+      setAdding(null);
+    }
+  }
+
+  async function changeQty(p: MarketProduct, quantity: number) {
+    if (!projectId) return;
+    const pid = Number(p.id);
+    const meta = selectionMeta[pid];
+    if (!meta || meta.approved) {
+      notify(meta?.approved ? "Approved selections cannot be edited." : "Select the product first.");
+      return;
+    }
+    const q = Math.max(1, Number(quantity) || 1);
+    setSelectionMeta({ ...selectionMeta, [pid]: { ...meta, quantity: q } });
+    setAdding(pid);
+    try {
+      await apiFetch(`/api/client/projects/${projectId}/selections/`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          catalog_product: pid,
+          selection_id: meta.selectionId,
+          quantity: q,
+        }),
+      });
+      notify(`Quantity updated to ${q}`);
+    } catch (e) {
+      console.error(e);
+      setSelectionMeta({ ...selectionMeta, [pid]: meta });
+      notify(e instanceof Error ? e.message : "Could not update quantity", 4200);
+    } finally {
+      setAdding(null);
+    }
+  }
+
+  const phaseAccess = access.find((a) => a.phase === phase);
+  const locked = phaseAccess?.state === "locked" || phaseAccess?.is_locked;
+
+  function goBack() {
+    if (activeSubId) {
+      setActiveSubId(null);
+    } else if (activeTopId) {
+      setActiveTopId(null);
+    }
+  }
+
+  return (
+    <ClientLuxuryShell packageTier="luxury">
+      <div className="mb-6">
+        {/* Breadcrumb */}
+        <nav className="mb-3 flex flex-wrap items-center gap-1 text-xs text-stone-500">
+          <Link href="/client/marketplace" className="hover:underline">
+            Marketplace
+          </Link>
+          <span>›</span>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTopId(null);
+              setActiveSubId(null);
+            }}
+            className="hover:underline"
+            style={{ color: !activeTopId ? meta.accent : undefined }}
+          >
+            {meta.label}
+          </button>
+          {activeTop && (
+            <>
+              <span>›</span>
+              <button
+                type="button"
+                onClick={() => setActiveSubId(null)}
+                className="hover:underline"
+                style={{ color: !activeSubId ? meta.accent : undefined }}
+              >
+                {activeTop.icon ? `${activeTop.icon} ` : ""}
+                {activeTop.label}
+              </button>
+            </>
+          )}
+          {activeSub && (
+            <>
+              <span>›</span>
+              <span style={{ color: meta.accent }}>
+                {activeSub.icon ? `${activeSub.icon} ` : ""}
+                {activeSub.label}
+              </span>
+            </>
+          )}
+        </nav>
+
+        <div
+          className="rounded-2xl border px-5 py-4"
+          style={{ borderColor: meta.accent + "55", background: meta.accent + "12" }}
+        >
+          <div className="flex items-center gap-3">
+            <span className="text-2xl">{meta.icon}</span>
+            <div className="flex-1">
+              <h1 className="text-xl font-semibold text-stone-900">
+                {activeSub
+                  ? activeSub.label
+                  : activeTop
+                    ? activeTop.label
+                    : `${meta.label} Marketplace`}
+              </h1>
+              <p className="text-sm text-stone-600">
+                {activeSub
+                  ? `Choose one product from ${activeSub.label}`
+                  : activeTop
+                    ? `Select a subcategory under ${activeTop.label}`
+                    : meta.blurb}
+              </p>
+            </div>
+            {(activeTopId || activeSubId) && (
+              <button
+                type="button"
+                onClick={goBack}
+                className="rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50"
+              >
+                ← Back
+              </button>
+            )}
+          </div>
+
+          {totalCount > 0 && (
+            <div className="mt-4">
+              <div className="mb-1 flex justify-between text-xs text-stone-600">
+                <span>
+                  {doneCount} of {totalCount} groups selected
+                </span>
+                <span>{Math.round((doneCount / Math.max(totalCount, 1)) * 100)}%</span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-white/60">
+                <div
+                  className="h-full rounded-full transition-all"
+                  style={{
+                    width: `${(doneCount / Math.max(totalCount, 1)) * 100}%`,
+                    background: meta.accent,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Toolbar */}
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search products…"
+          className="w-full max-w-xs rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm outline-none focus:border-stone-400"
+        />
+        <label className="flex items-center gap-2 text-sm text-stone-600">
+          <input
+            type="checkbox"
+            checked={onlyTodo}
+            onChange={(e) => setOnlyTodo(e.target.checked)}
+          />
+          Show only incomplete groups
+        </label>
+      </div>
+
+      {/* Live selection summary */}
+      {Object.keys(selectionMeta).length > 0 && (
+        <div className="mb-5 overflow-hidden rounded-2xl border border-emerald-200 bg-emerald-50/70">
+          <div className="flex items-center justify-between gap-3 border-b border-emerald-100 px-4 py-2.5">
+            <div className="text-sm font-semibold text-emerald-900">
+              Your selections · {Object.keys(selectionMeta).length}
+            </div>
+            <button
+              type="button"
+              onClick={load}
+              className="text-xs font-medium text-emerald-800 underline-offset-2 hover:underline"
+            >
+              Refresh
+            </button>
+          </div>
+          <ul className="divide-y divide-emerald-100">
+            {Object.entries(selectionMeta).map(([pid, m]) => {
+              const prod = products.find((x) => Number(x.id) === Number(pid));
+              if (!prod) return null;
+              return (
+                <li key={pid} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+                  <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-white">
+                    {prod.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={prod.imageUrl} alt="" className="h-full w-full object-cover" />
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-stone-300">◇</div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-stone-900">{prod.name}</div>
+                    <div className="truncate text-[11px] text-stone-500">
+                      {[prod.catLabel || prod.subLabel, m.colour].filter(Boolean).join(" · ") || "Selected"}
+                      {m.approved ? " · Approved" : ""}
+                    </div>
+                  </div>
+                  <div className="text-xs font-semibold text-emerald-800">×{m.quantity}</div>
+                  {!m.approved && (
+                    <button
+                      type="button"
+                      onClick={() => unselect(prod)}
+                      className="rounded-full border border-rose-200 bg-white px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-rose-700 hover:bg-rose-50"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-stone-900 px-5 py-2.5 text-sm text-white shadow-lg">
+          {toast}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="h-64 animate-pulse rounded-2xl bg-stone-100" />
+          ))}
+        </div>
+      ) : error ? (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-8 text-center text-sm text-amber-900">
+          <p className="font-medium">{error}</p>
+          {locked && <p className="mt-2 text-xs">{phaseAccess?.reason}</p>}
+          <button type="button" onClick={load} className="mt-4 text-sm underline">
+            Retry
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* ========== LEVEL 0: Top categories ========== */}
+          {!activeTopId && (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {topCategories.length === 0 ? (
+                <div className="col-span-full rounded-2xl border border-dashed border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
+                  No categories configured for {meta.label}. Ask your coordinator to set them up in
+                  Admin → Categories.
+                </div>
+              ) : (
+                topCategories.map((cat) => {
+                  const subs = categories.filter((c) => c.parent === cat.id);
+                  const subIds = new Set(subs.map((s) => s.id));
+                  const doneInCat = Object.keys(chosen).filter((k) =>
+                    subIds.has(Number(k))
+                  ).length;
+                  const totalInCat = subs.filter((s) =>
+                    products.some((p) => p.subId === s.id)
+                  ).length;
+
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTopId(cat.id);
+                        setActiveSubId(null);
+                      }}
+                      className="group flex flex-col rounded-2xl border border-stone-200 bg-white p-5 text-left shadow-sm transition hover:border-stone-300 hover:shadow-md"
+                    >
+                      <div className="mb-3 flex items-start justify-between">
+                        <span className="text-3xl">{cat.icon || "📁"}</span>
+                        {totalInCat > 0 && (
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                              doneInCat === totalInCat
+                                ? "bg-emerald-50 text-emerald-700"
+                                : "bg-stone-100 text-stone-600"
+                            )}
+                          >
+                            {doneInCat}/{totalInCat}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-base font-semibold text-stone-900 group-hover:underline">
+                        {cat.label}
+                      </h3>
+                      {cat.description && (
+                        <p className="mt-1 line-clamp-2 text-xs text-stone-500">
+                          {cat.description}
+                        </p>
+                      )}
+                      <p className="mt-3 text-xs text-stone-400">
+                        {subs.length > 0
+                          ? `${subs.length} subcategor${subs.length === 1 ? "y" : "ies"}`
+                          : "View products"}
+                      </p>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* ========== LEVEL 1: Subcategories of selected top ========== */}
+          {activeTopId && !activeSubId && (
+            <div className="space-y-6">
+              {subCategories.length > 0 ? (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {subCategories
+                    .filter((sub) => {
+                      if (!onlyTodo) return true;
+                      return !chosen[`sub:${sub.id}`];
+                    })
+                    .map((sub) => {
+                      const count = products.filter((p) => p.subId === sub.id).length;
+                      const isDone = !!chosen[`sub:${sub.id}`];
+                      const picked = isDone
+                        ? products.find((p) => Number(p.id) === chosen[`sub:${sub.id}`])
+                        : null;
+
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => setActiveSubId(sub.id)}
+                          className={cn(
+                            "group flex flex-col rounded-2xl border bg-white p-5 text-left shadow-sm transition hover:shadow-md",
+                            isDone
+                              ? "border-emerald-300 ring-1 ring-emerald-100"
+                              : "border-stone-200 hover:border-stone-300"
+                          )}
+                        >
+                          <div className="mb-3 flex items-start justify-between">
+                            <span className="text-2xl">{sub.icon || "📂"}</span>
+                            {isDone ? (
+                              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                                ✓ Selected
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] text-stone-500">
+                                {count} option{count === 1 ? "" : "s"}
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="text-base font-semibold text-stone-900 group-hover:underline">
+                            {sub.label}
+                          </h3>
+                          {picked && (
+                            <p className="mt-1 text-xs text-emerald-700">
+                              Current: {picked.name}
+                            </p>
+                          )}
+                          {sub.description && !picked && (
+                            <p className="mt-1 line-clamp-2 text-xs text-stone-500">
+                              {sub.description}
+                            </p>
+                          )}
+                        </button>
+                      );
+                    })}
+                </div>
+              ) : null}
+
+              {/* Products attached directly to the top category (no subcategory) */}
+              {visibleProducts.filter((p) => !p.subId || p.catId === activeTopId).length > 0 && (
+                <div>
+                  <h3 className="mb-3 text-sm font-medium text-stone-600">
+                    Products in {activeTop?.label}
+                  </h3>
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {visibleProducts
+                      .filter((p) => !p.subId || (p.catId === activeTopId && !p.subId))
+                      .map((p) => (
+                        <ProductCard
+                          key={p.id}
+                          product={{
+                            ...p,
+                            quantity: selectionMeta[Number(p.id)]?.quantity || 1,
+                            unit: p.unit || "ea",
+                          }}
+                          selected={
+                            p.subId
+                              ? chosen[`sub:${p.subId}`] === Number(p.id)
+                              : p.catId
+                                ? chosen[`cat:${p.catId}`] === Number(p.id)
+                                : looseIds.has(Number(p.id))
+                          }
+                          loading={adding === Number(p.id)}
+                          onSelect={() => choose(p)}
+                          onUnselect={() => unselect(p)}
+                          onQuantityChange={(prod, q) => changeQty(p, q)}
+                          onView={() => setDetailId(Number(p.id))}
+                          onColourChange={(prod, colour) => {
+                            // Reflect live colour on the card data
+                            (prod as any).activeColour = colour;
+                            const fin = (prod.finishOptions || []).find(
+                              (f: any) => (f.name || "").toLowerCase() === (colour || "").toLowerCase()
+                            );
+                            if (fin) {
+                              const st = (fin.effective_state || fin.state || prod.inclusion) as any;
+                              if (st === "included" || st === "upgrade" || st === "unavailable") {
+                                (prod as any).inclusion = st;
+                              }
+                              if (fin.unit_price != null) (prod as any).upgradePrice = Number(fin.unit_price);
+                              if (fin.colour_lump_sum != null) (prod as any).colourUpgrade = Number(fin.colour_lump_sum) || 0;
+                              if (fin.variant_id) (prod as any).variant_id = fin.variant_id;
+                            }
+                          }}
+                        />
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {subCategories.length === 0 &&
+                visibleProducts.filter((p) => p.catId === activeTopId).length === 0 && (
+                  <div className="rounded-2xl border border-dashed border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
+                    No subcategories or products under {activeTop?.label} yet.
+                  </div>
+                )}
+            </div>
+          )}
+
+          {/* ========== LEVEL 2: Products of selected subcategory ========== */}
+          {activeSubId && (
+            <div>
+              {visibleProducts.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
+                  No products in this group
+                  {search ? " matching your search" : ""}.
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {visibleProducts.map((p) => (
+                    <ProductCard
+                      key={p.id}
+                      product={{
+                        ...p,
+                        quantity: selectionMeta[Number(p.id)]?.quantity || 1,
+                        unit: (p as any).unit || "ea",
+                      }}
+                      selected={
+                        activeSubId
+                          ? chosen[`sub:${activeSubId}`] === Number(p.id)
+                          : p.catId
+                            ? chosen[`cat:${p.catId}`] === Number(p.id)
+                            : looseIds.has(Number(p.id))
+                      }
+                      loading={adding === Number(p.id)}
+                      onSelect={() => choose(p)}
+                      onUnselect={() => unselect(p)}
+                      onQuantityChange={(prod, q) => changeQty(p, q)}
+                      onView={() => setDetailId(Number(p.id))}
+                          onColourChange={(prod, colour) => {
+                            // Reflect live colour on the card data
+                            (prod as any).activeColour = colour;
+                            const fin = (prod.finishOptions || []).find(
+                              (f: any) => (f.name || "").toLowerCase() === (colour || "").toLowerCase()
+                            );
+                            if (fin) {
+                              const st = (fin.effective_state || fin.state || prod.inclusion) as any;
+                              if (st === "included" || st === "upgrade" || st === "unavailable") {
+                                (prod as any).inclusion = st;
+                              }
+                              if (fin.unit_price != null) (prod as any).upgradePrice = Number(fin.unit_price);
+                              if (fin.colour_lump_sum != null) (prod as any).colourUpgrade = Number(fin.colour_lump_sum) || 0;
+                              if (fin.variant_id) (prod as any).variant_id = fin.variant_id;
+                            }
+                          }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Product detail sheet */}
+      {detailId != null && (() => {
+        const p = products.find((x) => Number(x.id) === detailId);
+        if (!p) return null;
+        const isSel =
+          (p.subId && chosen[`sub:${p.subId}`] === Number(p.id)) ||
+          (!p.subId && p.catId && chosen[`cat:${p.catId}`] === Number(p.id)) ||
+          looseIds.has(Number(p.id));
+        const meta = selectionMeta[Number(p.id)];
+        return (
+          <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-4 sm:items-center">
+            <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-2xl">
+              <div className="relative aspect-[16/10] bg-stone-100">
+                {p.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={p.imageUrl} alt={p.name} className="h-full w-full object-cover" />
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setDetailId(null)}
+                  className="absolute right-3 top-3 rounded-full bg-white/90 px-3 py-1 text-xs font-semibold text-stone-700 shadow"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="space-y-3 p-5">
+                <div>
+                  <h2 className="text-lg font-semibold text-stone-900">{p.name}</h2>
+                  <p className="text-sm text-stone-500">
+                    {[p.brand, p.sku, p.catLabel, p.subLabel].filter(Boolean).join(" · ")}
+                  </p>
+                </div>
+                {p.specs?.[0] && <p className="text-sm text-stone-600">{p.specs[0]}</p>}
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <span className="rounded-full bg-stone-100 px-2.5 py-1 font-medium text-stone-700">
+                    {p.inclusion === "upgrade" ? "Upgrade" : "Included"}
+                  </span>
+                  {p.upgradePrice != null && p.inclusion === "upgrade" && (
+                    <span className="rounded-full bg-orange-50 px-2.5 py-1 font-semibold text-orange-700">
+                      +{p.upgradePrice}
+                    </span>
+                  )}
+                  {isSel && (
+                    <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">
+                      Selected ×{meta?.quantity || 1}
+                    </span>
+                  )}
+                </div>
+                <div className="flex gap-2 pt-1">
+                  {isSel ? (
+                    <button
+                      type="button"
+                      onClick={() => { unselect(p); setDetailId(null); }}
+                      className="flex-1 rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-sm font-semibold text-rose-700"
+                    >
+                      Unselect
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => { choose(p); setDetailId(null); }}
+                      className="flex-1 rounded-xl bg-stone-900 py-2.5 text-sm font-semibold text-white"
+                    >
+                      Select
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </ClientLuxuryShell>
+  );
+}

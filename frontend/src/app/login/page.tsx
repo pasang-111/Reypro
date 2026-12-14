@@ -1,0 +1,163 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { API_BASE } from "@/lib/api";
+
+const API = API_BASE;
+
+export default function LoginPage() {
+  const router = useRouter();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const res = await fetch(`${API}/api/auth/login/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.detail || "Login failed");
+        return;
+      }
+      const { storeSession } = await import("@/lib/auth-storage");
+      // Saves into the client OR staff slot only; the other session stays logged in.
+      const slot = storeSession(data);
+      const roleRaw = String(data.user?.role || data.user?.profile?.role || "").toUpperCase();
+      const isClient = slot === "client";
+      // Return to the page that sent us here, if it belongs to this user's portal
+      const next = new URLSearchParams(window.location.search).get("next") || "";
+      const nextIsClient = next === "/client" || next.startsWith("/client/");
+      if (next.startsWith("/") && !next.startsWith("//") && nextIsClient === isClient) {
+        router.push(next);
+      } else if (isClient) {
+        router.push("/client");
+      } else if (["OFFICE", "ADMIN", "SUPER_ADMIN"].includes(roleRaw)) {
+        router.push("/office");
+      } else {
+        router.push("/supervisor/dashboard");
+      }
+    } catch {
+      setError("Network error — is the API running?");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[var(--rc-bg)] px-4">
+      {/* Ambient background */}
+      <div className="pointer-events-none absolute inset-0">
+        <div className="absolute -left-32 -top-32 h-[28rem] w-[28rem] rounded-full bg-[var(--rc-gold)]/10 blur-[100px] animate-float" />
+        <div className="absolute -bottom-24 -right-24 h-96 w-96 rounded-full bg-[var(--rc-gold)]/6 blur-[90px]" />
+        <div className="absolute left-1/2 top-1/3 h-72 w-72 -translate-x-1/2 rounded-full bg-white/[0.02] blur-3xl" />
+        <div
+          className="absolute inset-0 opacity-[0.03]"
+          style={{
+            backgroundImage:
+              "linear-gradient(rgba(255,255,255,0.5) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.5) 1px, transparent 1px)",
+            backgroundSize: "64px 64px",
+          }}
+        />
+      </div>
+
+      <div className="relative w-full max-w-[420px] animate-scale-in">
+        {/* Card */}
+        <div className="overflow-hidden rounded-3xl border border-white/10 bg-[var(--rc-surface)] shadow-rc-lg">
+          {/* Gold-accent header band */}
+          <div className="rc-gold-band relative px-8 pb-8 pt-10 text-center text-white">
+            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--rc-gold)] text-xl font-bold text-[var(--rc-charcoal)] shadow-rc-gold animate-pulse-gold">
+              R
+            </div>
+            <h1 className="font-display text-2xl font-semibold tracking-tight">ReyPro</h1>
+            <p className="mt-1.5 font-display text-sm italic text-[var(--rc-gold)]">
+              Your Home. Your Style. Your Choice.
+            </p>
+          </div>
+
+          <div className="px-8 py-8">
+            <p className="mb-6 text-center text-sm text-[var(--rc-muted)]">
+              Sign in to your portal
+            </p>
+
+            <form onSubmit={onSubmit} className="space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[var(--rc-muted)]">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="rc-input"
+                  autoComplete="email"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[var(--rc-muted)]">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="rc-input"
+                  autoComplete="current-password"
+                />
+              </div>
+
+              {error && (
+                <div className="animate-fade-up rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-sm text-rose-300">
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="rc-btn group relative mt-2 flex w-full items-center justify-center overflow-hidden rounded-xl bg-[var(--rc-gold)] px-4 py-3.5 text-sm font-semibold text-[var(--rc-charcoal)] shadow-rc-gold transition-all duration-300 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-[0_12px_32px_rgba(201,162,39,0.4)] active:translate-y-0 active:scale-[0.98] disabled:opacity-60 disabled:hover:translate-y-0"
+              >
+                <span className="relative z-10">
+                  {loading ? "Signing in…" : "Sign in"}
+                </span>
+                <span className="rc-btn-shine absolute inset-0" />
+              </button>
+            </form>
+
+            <div className="mt-6 flex items-center justify-between text-sm">
+              <Link
+                href="/forgot-password"
+                className="text-[var(--rc-muted)] transition hover:text-[var(--rc-gold)]"
+              >
+                Forgot password?
+              </Link>
+              <Link
+                href="/register"
+                className="font-medium text-[var(--rc-text)] transition hover:text-[var(--rc-gold)]"
+              >
+                Create account
+              </Link>
+            </div>
+          </div>
+        </div>
+
+        <p className="mt-6 text-center text-xs text-[var(--rc-muted-2)] animate-fade-in">
+          Multi-company selection portal · ReyCorp group
+        </p>
+      </div>
+    </div>
+  );
+}
