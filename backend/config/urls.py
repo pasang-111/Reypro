@@ -1,12 +1,13 @@
-
 from django.http import JsonResponse
+
 
 def health(_request):
     return JsonResponse({"status": "ok", "service": "reypro"})
 
-from django.urls import path, include
+
+from django.urls import path, include, re_path
 from django.conf import settings
-from django.conf.urls.static import static
+from django.views.static import serve
 import os
 
 urlpatterns = [
@@ -18,5 +19,16 @@ urlpatterns = [
     path("api/office/", include("apps.projects.office_urls")),
 ]
 
+# Serve uploaded media (catalogue / selection images).
+# NOTE: django.conf.urls.static.static() is a no-op when DEBUG=False, which is why
+# images 404'd in production on Render. re_path + serve works in both modes.
+# Media lives on the Render persistent disk mounted at /app/media.
 if settings.DEBUG or os.getenv("SERVE_MEDIA", "1") == "1":
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+    _media_prefix = (settings.MEDIA_URL or "/media/").lstrip("/")
+    urlpatterns += [
+        re_path(
+            r"^%s(?P<path>.*)$" % _media_prefix,
+            serve,
+            {"document_root": settings.MEDIA_ROOT},
+        ),
+    ]
