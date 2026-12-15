@@ -6,7 +6,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiFetch, formatMoney, cn } from "@/lib/api";
+import { apiFetch, formatMoney, cn, mediaUrl } from "@/lib/api";
 import {
   PHASE_LABELS,
   PHASE_ORDER,
@@ -32,13 +32,20 @@ function parseOptions(raw?: string | string[]): string[] {
   return raw.split(",").map((s) => s.trim()).filter(Boolean);
 }
 
+/** Resolve catalog image paths to absolute media URLs (API host / CDN). */
 function productImages(p: CatalogProduct): string[] {
   if (Array.isArray(p.images) && p.images.length) {
-    return p.images.map((img) =>
-      typeof img === "string" ? img : img.url || (img as any).display_url || ""
-    ).filter(Boolean);
+    return p.images
+      .map((img) => {
+        const raw =
+          typeof img === "string"
+            ? img
+            : img.url || (img as any).display_url || (img as any).image_url || "";
+        return mediaUrl(raw);
+      })
+      .filter(Boolean);
   }
-  const single = p.display_image_url || p.image_url;
+  const single = mediaUrl(p.display_image_url || p.image_url);
   return single ? [single] : [];
 }
 
@@ -658,7 +665,7 @@ export function SelectionStudio({
                       >
                         {l.image_url && (
                           <img
-                            src={l.image_url}
+                            src={mediaUrl(l.image_url)}
                             alt=""
                             className="h-12 w-12 rounded-lg object-cover"
                           />
