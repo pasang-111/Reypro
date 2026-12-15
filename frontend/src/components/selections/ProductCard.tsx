@@ -1,5 +1,3 @@
-"use client";
-
 /**
  * ProductCard — refined luxury e-commerce style for ReyPro
  * Soft shadows, champagne accents, elegant inclusion badges.
