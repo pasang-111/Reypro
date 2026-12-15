@@ -43,6 +43,7 @@ SETUP_TOKEN = os.getenv("SETUP_TOKEN", "")
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "config.media_headers.MediaCrossOriginMiddleware",  # allow cross-origin <img> for /media/
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
