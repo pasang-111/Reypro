@@ -2009,15 +2009,40 @@ class CatalogProductSerializer(_ProjectsCatalogProductSerializer):
 class CatalogProductViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, IsSiteSupervisor]
     serializer_class = CatalogProductSerializer
-    queryset = CatalogProduct.objects.filter(is_active=True).prefetch_related("gallery_images")
+    queryset = (
+        CatalogProduct.objects.filter(is_active=True)
+        .select_related("selection_category", "subcategory")
+        .prefetch_related("gallery_images", "projects")
+    )
     parser_classes = [parsers.JSONParser, parsers.MultiPartParser, parsers.FormParser]
+    # Selection Studio needs the WHOLE catalogue in one go (it filters client-side);
+    # the default 25-per-page pagination silently hid every product after the 25th.
+    pagination_class = None
+
+    def list(self, request, *args, **kwargs):
+        qs = self.filter_queryset(self.get_queryset())
+        products = list(qs)
+        data = list(self.get_serializer(products, many=True).data)
+        project_id = request.query_params.get("project")
+        if project_id and str(project_id).isdigit():
+            proj = ReyproProject.objects.filter(pk=int(project_id)).first()
+            if proj is not None:
+                # Exact catalogue colours/finishes + live package prices (constant queries)
+                from apps.projects.pricing_bulk import annotate_catalog_rows
+
+                annotate_catalog_rows(proj, products, data)
+        return Response(data)
 
     def get_queryset(self):
         from apps.projects.phase_utils import phase_filter_values
 
         qs = super().get_queryset()
         if self.request.query_params.get("include_inactive") in ("1", "true", "yes"):
-            qs = CatalogProduct.objects.all().prefetch_related("gallery_images")
+            qs = (
+                CatalogProduct.objects.all()
+                .select_related("selection_category", "subcategory")
+                .prefetch_related("gallery_images", "projects")
+            )
         phase = self.request.query_params.get("phase")
         if phase:
             vals = phase_filter_values(phase)
@@ -2118,6 +2143,9 @@ class ProjectSelectionBulkView(APIView):
 
         created = []
         errors = []
+        from apps.projects.pricing_bulk import PriceContext
+
+        price_ctx = PriceContext(project)  # one-time load; resolves every line in memory
         with transaction.atomic():
             for idx, line in enumerate(lines):
                 if not isinstance(line, dict):
@@ -2177,6 +2205,39 @@ class ProjectSelectionBulkView(APIView):
                         item.catalog_product_id = catalog_id
                     if line.get("subcategory"):
                         item.subcategory_id = line.get("subcategory")
+
+                    # Re-price on the server from the price matrix; never trust client unit_price.
+                    # Colour/finish must be a real catalogue finish for this product.
+                    if catalog_id and price_ctx is not None and price_ctx.active:
+                        from apps.projects.models import CatalogProduct as _CP, CatalogProductVariant, ColourFinish
+                        from apps.projects.pricing import apply_resolved_price, phase_pricing_mode
+
+                        pid = int(catalog_id)
+                        variant_obj = colour_obj = None
+                        vid = line.get("variant") or line.get("catalog_variant") or line.get("variant_id")
+                        cid = line.get("colour_finish") or line.get("colour_finish_id")
+                        if vid:
+                            variant_obj = CatalogProductVariant.objects.filter(pk=vid, product_id=pid).first()
+                        if cid:
+                            colour_obj = ColourFinish.objects.filter(pk=cid).first()
+                        if variant_obj is None and colour_obj is None and (line.get("colour") or "").strip():
+                            variant_obj, colour_obj = price_ctx.match_colour(pid, line.get("colour"))
+                            if colour_obj is None and variant_obj is None:
+                                raise ValueError(
+                                    f"Colour '{line.get('colour')}' is not a catalogue finish for this product."
+                                )
+                        resolved = price_ctx.resolve(pid, variant=variant_obj, colour=colour_obj)
+                        if resolved.get("state") == "unavailable":
+                            raise ValueError(resolved.get("message") or "Not part of this project's package.")
+                        if colour_obj is not None:
+                            item.colour_finish = colour_obj
+                            item.colour = colour_obj.name
+                        if variant_obj is not None:
+                            item.catalog_variant = variant_obj
+                        force_zero = phase_pricing_mode(project, phase) != "package_priced"
+                        apply_resolved_price(
+                            item, resolved, package_code=price_ctx.package_code or "", force_zero=force_zero
+                        )
                     item.save()  # sets phase via model.save
                     created.append(item.id)
                 except UnknownPhase as e:
