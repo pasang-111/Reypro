@@ -2034,6 +2034,23 @@ class CatalogProductViewSet(viewsets.ModelViewSet):
     # the default 25-per-page pagination silently hid every product after the 25th.
     pagination_class = None
 
+    @action(detail=False, methods=["get"], url_path="colour-finishes")
+    def colour_finishes(self, request):
+        """Real catalogue colours/finishes, for tagging each product photo with the colour it shows."""
+        from apps.projects.models import ColourFinish
+
+        rows = ColourFinish.objects.filter(is_active=True).select_related("group")
+        return Response([
+            {
+                "id": f.id,
+                "name": f.name,
+                "slug": f.slug,
+                "swatch": f.swatch or "",
+                "group": f.group.name if f.group_id else "",
+            }
+            for f in rows
+        ])
+
     def list(self, request, *args, **kwargs):
         qs = self.filter_queryset(self.get_queryset())
         products = list(qs)
