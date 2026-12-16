@@ -137,7 +137,7 @@ export function hasSession(role?: AuthRole): boolean {
 /** Must match REFRESH_TOKEN_LIFETIME in the backend settings. */
 export const SESSION_SECONDS = 4 * 60 * 60;
 
-/** True while this slot holds an unexpired login. The backend decides how long that lasts. */
+/** True while this slot holds a login made less than 4 hours ago. */
 export function hasLiveSession(role?: AuthRole): boolean {
   const token = getRefreshToken(role);
   if (!token || !getAccessToken(role)) return false;
