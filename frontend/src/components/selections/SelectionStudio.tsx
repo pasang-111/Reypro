@@ -18,7 +18,7 @@ import {
   type SelectionPhase,
 } from "@/lib/types"
 import { phasePricingMode } from "@/lib/stages";
-import { ProductCard, type ProductCardData } from "@/components/selections/ProductCard";
+import { ProductCard, type FinishOption, type ProductCardData, type ProductImageRef } from "@/components/selections/ProductCard";
 import { Badge, Button, Card, EmptyState, Input, Modal, Select, StatCard } from "@/components/ui/primitives";
 
 const PHASE_ICONS: Record<SelectionPhase, string> = {
@@ -32,21 +32,80 @@ function parseOptions(raw?: string | string[]): string[] {
   return raw.split(",").map((s) => s.trim()).filter(Boolean);
 }
 
-/** Resolve catalog image paths to absolute media URLs (API host / CDN). */
-function productImages(p: CatalogProduct): string[] {
+/**
+ * Resolve catalog image paths to absolute media URLs (API host / CDN).
+ * IMPORTANT: keep each photo's colour_label — ProductCard uses it to swap the
+ * photo when a colour is clicked. (Previously this returned bare URL strings,
+ * which threw the colour tag away so the photo could never change.)
+ */
+function productImages(p: CatalogProduct): ProductImageRef[] {
   if (Array.isArray(p.images) && p.images.length) {
     return p.images
-      .map((img) => {
+      .map((img, i) => {
         const raw =
           typeof img === "string"
             ? img
             : img.url || (img as any).display_url || (img as any).image_url || "";
-        return mediaUrl(raw);
+        const url = mediaUrl(raw);
+        if (!url) return null;
+        return {
+          url,
+          colour_label: typeof img === "string" ? "" : String((img as any).colour_label || ""),
+          is_primary: typeof img === "string" ? i === 0 : !!(img as any).is_primary,
+          sort_order: typeof img === "string" ? i : (img as any).sort_order ?? i,
+        } as ProductImageRef;
       })
-      .filter(Boolean);
+      .filter(Boolean) as ProductImageRef[];
   }
   const single = mediaUrl(p.display_image_url || p.image_url);
-  return single ? [single] : [];
+  return single ? [{ url: single, colour_label: "", is_primary: true, sort_order: 0 }] : [];
+}
+
+const imageUrls = (p: CatalogProduct): string[] => productImages(p).map((i) => i.url);
+
+/**
+ * The product's colours/finishes EXACTLY as defined in the catalogue
+ * (ColourFinish via variants, with live package price + inclusion state).
+ * Falls back to the legacy colour_options text only when the API sent no finishes.
+ */
+function finishOptionsOf(p: CatalogProduct): FinishOption[] {
+  const raw = (p as any).finish_options;
+  if (Array.isArray(raw) && raw.length && typeof raw[0] === "object") {
+    return raw as FinishOption[];
+  }
+  return parseOptions(p.colour_options).map((name) => ({ name, state: "included" }));
+}
+
+/** First finish the project can actually pick (skips "not in package"). */
+function firstAvailable(opts: FinishOption[]): FinishOption | undefined {
+  return opts.find((o) => (o.effective_state || o.state) !== "unavailable") || opts[0];
+}
+
+/** Model price for a finish, falling back to the product's flat price. */
+function optionPrice(p: CatalogProduct, o?: FinishOption): number {
+  if (o && (o.unit_price != null || o.price_inc_gst != null)) {
+    return Number(o.unit_price ?? o.price_inc_gst) || 0;
+  }
+  const flat = (p as any).price_inc_gst ?? p.unit_price;
+  return Number(flat) || 0;
+}
+
+/** Photo tagged for this colour (exact, then loose); else the main photo. */
+function photoForFinish(p: CatalogProduct, o?: FinishOption): string {
+  const imgs = productImages(p);
+  if (!imgs.length) return "";
+  const key = (o?.name || "").trim().toLowerCase();
+  if (key) {
+    const hit =
+      imgs.find((i) => (i.colour_label || "").trim().toLowerCase() === key) ||
+      imgs.find((i) => {
+        const l = (i.colour_label || "").trim().toLowerCase();
+        return l && (l.includes(key) || key.includes(l));
+      });
+    if (hit) return hit.url;
+    if (o?.image_url) return mediaUrl(o.image_url);
+  }
+  return (imgs.find((i) => i.is_primary) || imgs[0]).url;
 }
 
 function toCard(p: CatalogProduct, phase: SelectionPhase): ProductCardData & {
@@ -56,7 +115,8 @@ function toCard(p: CatalogProduct, phase: SelectionPhase): ProductCardData & {
   subLabel: string;
   raw: CatalogProduct;
 } {
-  const colours = parseOptions(p.colour_options);
+  const finishOpts = finishOptionsOf(p);
+  const colours = finishOpts.map((o) => o.name);
   const resolved =
     (p as any).price_inc_gst != null
       ? Number((p as any).price_inc_gst)
@@ -77,10 +137,11 @@ function toCard(p: CatalogProduct, phase: SelectionPhase): ProductCardData & {
     id: p.id,
     name: p.name,
     brand: p.supplier || "",
-    imageUrl: productImages(p)[0] || "",
+    imageUrl: productImages(p)[0]?.url || "",
     images: productImages(p),
     finishes: colours.length ? colours : undefined,
-    activeColour: colours[0],
+    finishOptions: Array.isArray((p as any).finish_options) ? finishOpts : undefined,
+    activeColour: firstAvailable(finishOpts)?.name,
     inclusion,
     upgradePrice: inclusion === "upgrade" && price ? price : undefined,
     sku: p.sku || p.product_code || "",
@@ -226,18 +287,27 @@ export function SelectionStudio({
   );
 
   function openConfig(p: CatalogProduct) {
-    const colours = parseOptions(p.colour_options);
-    const finishes = parseOptions(p.finish_options);
+    const opts = finishOptionsOf(p);
+    const legacyFinishes = typeof (p as any).finish_options === "string" ? parseOptions((p as any).finish_options) : [];
     setConfigProduct(p);
-    setCfgColour(colours[0] || "");
-    setCfgFinish(finishes[0] || "");
+    setCfgColour(firstAvailable(opts)?.name || "");
+    setCfgFinish(legacyFinishes[0] || "");
     setCfgQty(1);
     setCfgNotes("");
   }
 
   function addToCart() {
     if (!configProduct) return;
-    const imgs = productImages(configProduct);
+    const opts = finishOptionsOf(configProduct);
+    const opt = opts.find((o) => o.name === cfgColour);
+    if (opt && (opt.effective_state || opt.state) === "unavailable") {
+      notify(`${opt.name} is not part of this project's package`);
+      return;
+    }
+    const imgs = imageUrls(configProduct);
+    const photo = photoForFinish(configProduct, opt) || imgs[0] || "";
+    const nonPriced = phasePricingMode(normalizePhase(configProduct.phase || phase)) === "none";
+    const unitPrice = nonPriced ? 0 : optionPrice(configProduct, opt);
     const key = `${configProduct.id}::${cfgColour}::${cfgFinish}`;
     const existing = cart.find((l) => l.key === key);
     if (existing) {
@@ -256,16 +326,20 @@ export function SelectionStudio({
           product_code: configProduct.sku || configProduct.product_code,
           colour: cfgColour,
           finish: cfgFinish,
-          unit_price: Number(configProduct.unit_price) || 0,
+          unit_price: unitPrice,
           quantity: cfgQty,
           unit: configProduct.unit || "ea",
           notes: cfgNotes,
-          image_url: imgs[0] || "",
+          image_url: photo,
           images: imgs,
           phase: normalizePhase(configProduct.phase || phase),
           category_label: configProduct.category_label,
           selection_category: configProduct.selection_category ?? null,
           subcategory: configProduct.subcategory ?? null,
+          colour_finish_id: opt?.id ?? null,
+          variant_id: opt?.variant_id ?? null,
+          price_state: opt?.effective_state || opt?.state,
+          colour_lump_sum: opt?.colour_lump_sum ?? null,
         },
       ]);
     }
@@ -277,29 +351,42 @@ export function SelectionStudio({
     if (!projectId || !cart.length) return;
     setSubmitting(true);
     try {
-      for (const l of cart) {
-        await apiFetch(`/api/supervisor/projects/${projectId}/selections/`, {
+      // One atomic request. The server re-prices every line from the price matrix
+      // and rejects colours that are not real catalogue finishes for the product.
+      const res = await apiFetch<{ created: number; errors?: { index: number; detail: string }[] }>(
+        `/api/supervisor/projects/${projectId}/selections/bulk/`,
+        {
           method: "POST",
           body: JSON.stringify({
-            catalog_product: l.catalog_product_id,
-            name: l.name,
-            product_code: l.product_code,
-            colour: l.colour,
-            finish: l.finish,
-            quantity: l.quantity,
-            unit_price: l.unit_price,
-            unit: l.unit,
-            notes: l.notes,
-            phase: l.phase,
-            selection_category: l.selection_category,
-            subcategory: l.subcategory,
-            image_url: l.image_url,
+            lines: cart.map((l) => ({
+              catalog_product: l.catalog_product_id,
+              name: l.name,
+              product_code: l.product_code,
+              colour: l.colour,
+              colour_finish_id: l.colour_finish_id ?? undefined,
+              variant_id: l.variant_id ?? undefined,
+              finish: l.finish,
+              quantity: l.quantity,
+              unit: l.unit,
+              notes: l.notes,
+              phase: l.phase,
+              selection_category: l.selection_category,
+              subcategory: l.subcategory,
+              image_url: l.image_url,
+            })),
           }),
-        });
+        }
+      );
+      const errs = res?.errors || [];
+      if (errs.length) {
+        const bad = new Set(errs.map((e) => e.index));
+        setCart((prev) => prev.filter((_, i) => bad.has(i)));
+        notify(`${res.created} added · ${errs.length} failed: ${errs[0].detail}`);
+      } else {
+        setCart([]);
+        setCartOpen(false);
+        notify("Selections submitted to project");
       }
-      setCart([]);
-      setCartOpen(false);
-      notify("Selections submitted to project");
     } catch (e) {
       notify(e instanceof Error ? e.message : "Submit failed");
     } finally {
@@ -578,57 +665,112 @@ export function SelectionStudio({
       >
         {configProduct && (
           <div className="space-y-4">
-            {productImages(configProduct).length > 0 && (
-              <div className="flex gap-2 overflow-x-auto">
-                {productImages(configProduct).map((src, i) => (
-                  <img
-                    key={i}
-                    src={src}
-                    alt=""
-                    className="h-20 w-20 shrink-0 rounded-lg object-cover"
-                  />
-                ))}
-              </div>
-            )}
-            {parseOptions(configProduct.colour_options).length > 0 && (
-              <div>
-                <label className="mb-1 block text-xs font-medium text-stone-600">Colour</label>
-                <Select value={cfgColour} onChange={(e) => setCfgColour(e.target.value)}>
-                  {parseOptions(configProduct.colour_options).map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            )}
-            {parseOptions(configProduct.finish_options).length > 0 && (
-              <div>
-                <label className="mb-1 block text-xs font-medium text-stone-600">Finish</label>
-                <Select value={cfgFinish} onChange={(e) => setCfgFinish(e.target.value)}>
-                  {parseOptions(configProduct.finish_options).map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            )}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-stone-600">Qty</label>
-                <Input
-                  type="number"
-                  min={1}
-                  value={cfgQty}
-                  onChange={(e) => setCfgQty(Math.max(1, Number(e.target.value) || 1))}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-stone-600">Unit price</label>
-                <Input value={formatMoney(Number(configProduct.unit_price) || 0)} disabled />
-              </div>
-            </div>
+            {(() => {
+              const opts = finishOptionsOf(configProduct);
+              const opt = opts.find((o) => o.name === cfgColour);
+              const nonPriced = phasePricingMode(normalizePhase(configProduct.phase || phase)) === "none";
+              const price = nonPriced ? 0 : optionPrice(configProduct, opt);
+              const state = String(opt?.effective_state || opt?.state || "included");
+              const lump = Number(opt?.colour_lump_sum || 0);
+              const photo = photoForFinish(configProduct, opt);
+              const all = imageUrls(configProduct);
+              const legacyFinishes =
+                typeof (configProduct as any).finish_options === "string"
+                  ? parseOptions((configProduct as any).finish_options)
+                  : [];
+              return (
+                <>
+                  {photo && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={photo} alt={cfgColour || configProduct.name} className="h-52 w-full rounded-xl object-cover" />
+                  )}
+                  {all.length > 1 && (
+                    <div className="flex gap-2 overflow-x-auto">
+                      {productImages(configProduct).map((im, i) => (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          key={i}
+                          src={im.url}
+                          alt={im.colour_label || ""}
+                          title={im.colour_label || ""}
+                          className={cn(
+                            "h-16 w-16 shrink-0 rounded-lg object-cover",
+                            im.url === photo && "ring-2 ring-emerald-500"
+                          )}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {opts.length > 0 && (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-stone-600">Colour / finish</label>
+                      <Select value={cfgColour} onChange={(e) => setCfgColour(e.target.value)}>
+                        {opts.map((o) => {
+                          const st = String(o.effective_state || o.state || "included");
+                          const pr = nonPriced ? 0 : optionPrice(configProduct, o);
+                          const tag =
+                            st === "unavailable"
+                              ? " — not in package"
+                              : st === "upgrade" && pr > 0
+                                ? ` — upgrade ${formatMoney(pr)}`
+                                : st === "upgrade"
+                                  ? " — upgrade"
+                                  : "";
+                          return (
+                            <option key={o.id ?? o.name} value={o.name} disabled={st === "unavailable"}>
+                              {o.name}
+                              {tag}
+                            </option>
+                          );
+                        })}
+                      </Select>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 font-semibold",
+                            state === "upgrade" ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"
+                          )}
+                        >
+                          {state === "upgrade" ? "Upgrade" : "Included"}
+                        </span>
+                        {!nonPriced && lump > 0 && (
+                          <span className="text-stone-500">
+                            + {formatMoney(lump)} colour lump sum (charged once per colour group)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {legacyFinishes.length > 0 && (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-stone-600">Finish</label>
+                      <Select value={cfgFinish} onChange={(e) => setCfgFinish(e.target.value)}>
+                        {legacyFinishes.map((f) => (
+                          <option key={f} value={f}>
+                            {f}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-stone-600">Qty</label>
+                      <Input
+                        type="number"
+                        min={1}
+                        value={cfgQty}
+                        onChange={(e) => setCfgQty(Math.max(1, Number(e.target.value) || 1))}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-stone-600">Unit price</label>
+                      <Input value={nonPriced || price === 0 ? "Included" : formatMoney(price)} disabled />
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
             <div>
               <label className="mb-1 block text-xs font-medium text-stone-600">Notes</label>
               <Input value={cfgNotes} onChange={(e) => setCfgNotes(e.target.value)} />
