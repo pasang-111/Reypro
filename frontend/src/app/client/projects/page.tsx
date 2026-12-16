@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, swrFetch, peekCache } from "@/lib/api";
 import { projectSlug, STAGE_LABELS, statusTone } from "@/lib/stages";
 import type { ProjectSummary } from "@/lib/types";
 
@@ -16,22 +16,22 @@ export default function ClientProjectsPage() {
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const data = await apiFetch<ProjectSummary[]>("/api/client/projects/");
-        if (cancelled) return;
-        const list = Array.isArray(data) ? data : [];
-        setProjects(list);
-        // Single project → go straight to tracker
-        if (list.length === 1) {
-          router.replace(`/client/projects/${projectSlug(list[0].id, list[0].title)}`);
-        }
-      } catch (e: any) {
-        if (!cancelled) setError(e.message || "Could not load projects");
-      } finally {
-        if (!cancelled) setLoading(false);
+    const path = "/api/client/projects/";
+    if (peekCache(path) !== undefined) setLoading(false); // remembered list paints instantly
+    swrFetch<ProjectSummary[]>(path, (data) => {
+      if (cancelled) return;
+      const list = Array.isArray(data) ? data : [];
+      setProjects(list);
+      setLoading(false);
+      // Single project → go straight to tracker
+      if (list.length === 1) {
+        router.replace(`/client/projects/${projectSlug(list[0].id, list[0].title)}`);
       }
-    })();
+    }).catch((e: any) => {
+      if (cancelled) return;
+      setError(e.message || "Could not load projects");
+      setLoading(false);
+    });
     return () => {
       cancelled = true;
     };
