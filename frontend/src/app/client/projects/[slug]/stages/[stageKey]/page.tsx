@@ -4,8 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { DocumentVault } from "@/components/DocumentVault";
-import { apiFetch, formatMoney, cn } from "@/lib/api";
+import { apiFetch, formatMoney, cn, apiBlob, saveBlob, mediaUrl } from "@/lib/api";
 import {
   STAGE_LABELS,
   STAGE_STATUS_LABELS,
@@ -16,6 +15,131 @@ import {
   type ProjectStageKey,
 } from "@/lib/stages";
 import type { ClientStageDetail, ProjectDetail, SelectionItem } from "@/lib/types";
+
+/** Selections and attachments that belong to this phase only (nothing carried over). */
+function PhaseRecords({ projectId, stageKey, documents, items, phase }: {
+  projectId: number | string; stageKey: string; documents: any[]; items: any[]; phase?: string;
+}) {
+  const [uploads, setUploads] = useState<any[]>([]);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    apiFetch<any[]>(`/api/client/projects/${projectId}/contributions/?phase=${stageKey}`)
+      .then(setUploads)
+      .catch((e) => setError(e.message));
+  }, [projectId, stageKey]);
+
+  const docs = documents.filter((d) => d.stage_key === stageKey);
+  // Windows is chosen inside SOF, so its page lists only the window and glazing lines.
+  const lines = stageKey === "window_selection"
+    ? items.filter((l) => /window|glaz/i.test(`${l.category_label} ${l.subcategory_label} ${l.name}`))
+    : items;
+
+  async function download(d: any) {
+    try {
+      const { blob, filename } = await apiBlob(`${d.preview_url}?download=1`);
+      saveBlob(blob, filename || d.file_name || d.title);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }
+
+  const box = "mt-3 divide-y divide-stone-100 rounded-2xl border border-stone-200 bg-white";
+  const none = "mt-3 text-sm text-stone-400";
+
+  return (
+    <>
+      {error && <p className="mt-4 text-sm text-rose-700">{error}</p>}
+
+      <section className="mt-8">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-base font-semibold">Selections ({lines.length})</h2>
+          {phase && <Link href={`/client/marketplace/${phase}`} className="text-xs underline">Marketplace</Link>}
+        </div>
+        {lines.length ? (
+          <ul className={box}>
+            {lines.map((l) => (
+              <li key={l.id} className="flex gap-3 px-4 py-3">
+                {l.display_image_url && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={mediaUrl(l.display_image_url)} alt="" className="h-14 w-14 rounded-lg object-cover" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium">{l.name}</div>
+                  <div className="text-xs text-stone-500">
+                    {[l.category_label, l.subcategory_label, l.colour, l.finish, `×${Number(l.quantity || 1)}`, l.product_code]
+                      .filter(Boolean).join(" · ")}
+                  </div>
+                  {l.line_notes && <div className="text-xs text-stone-500">Note: {l.line_notes}</div>}
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    {(l.images || []).map((im: any) => (
+                      <a key={im.id} href={mediaUrl(im.display_url)} target="_blank" rel="noreferrer" className="text-xs underline">
+                        {im.colour_label || "Attached photo"}
+                      </a>
+                    ))}
+                  </div>
+                </div>
+                <div className="text-right text-xs">
+                  {Number(l.unit_price) > 0 && <div className="font-medium">{formatMoney(l.unit_price)}</div>}
+                  {l.is_approved && <div className="text-emerald-600">Approved</div>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className={none}>{phase ? "No selections in this phase yet." : "This phase has no product selections."}</p>
+        )}
+      </section>
+
+      <section className="mt-8">
+        <h2 className="font-display text-base font-semibold">Documents ({docs.length})</h2>
+        {docs.length ? (
+          <ul className={box}>
+            {docs.map((d) => (
+              <li key={d.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+                <div className="min-w-0">
+                  <div className="truncate font-medium">{d.title || d.file_name}</div>
+                  <div className="text-xs text-stone-500">
+                    {[d.category, d.file_size_display, d.created_at?.slice(0, 10)].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                <button type="button" onClick={() => download(d)} className="text-xs underline">Download</button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className={none}>No documents for this phase yet.</p>
+        )}
+      </section>
+
+      <section className="mt-8">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-base font-semibold">Your attachments ({uploads.length})</h2>
+          <Link href="/client/contributions" className="text-xs underline">Add</Link>
+        </div>
+        {uploads.length ? (
+          <ul className={box}>
+            {uploads.map((u) => (
+              <li key={u.id} className="px-4 py-3 text-sm">
+                <div className="font-medium">{u.title || "Note"}{u.room ? ` · ${u.room}` : ""}</div>
+                {u.body && <p className="text-xs text-stone-500">{u.body}</p>}
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {(u.files || []).map((f: any, n: number) => (
+                    <a key={f.id} href={mediaUrl(f.url)} target="_blank" rel="noreferrer" className="text-xs underline">
+                      {f.caption || `File ${n + 1}`}
+                    </a>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className={none}>Nothing attached to this phase yet.</p>
+        )}
+      </section>
+    </>
+  );
+}
 
 export default function ClientStageDetailPage() {
   const params = useParams<{ slug: string; stageKey: string }>();
@@ -178,70 +302,13 @@ export default function ClientStageDetailPage() {
           )}
         </section>
 
-        {/* Documents */}
-        <section className="mt-8">
-          <DocumentVault
-            mode="client"
-            projectId={projectId ?? ""}
-            canUpload={false}
-            canDelete={false}
-            title="Documents for this phase"
-            initialStage={stageKey}
-          />
-        </section>
-
-        {/* Selections for this phase */}
-        <section className="mt-8">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="font-display text-base font-semibold">Selections</h2>
-            {phase && (
-              <Link
-                href={`/client/marketplace?phase=${phase}`}
-                className="text-xs font-medium text-[var(--rc-gold)] hover:underline"
-              >
-                Browse catalogue →
-              </Link>
-            )}
-          </div>
-          {detail.selection_items?.length ? (
-            <ul className="mt-3 divide-y divide-stone-100 rounded-2xl border border-[var(--rc-border)] bg-white">
-              {detail.selection_items.map((item: SelectionItem) => (
-                <li key={item.id} className="flex items-center gap-3 px-4 py-3">
-                  {(item.display_image_url || item.image_url) && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={item.display_image_url || item.image_url}
-                      alt=""
-                      className="h-12 w-12 rounded-lg object-cover"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium">{item.name}</div>
-                    <div className="text-[11px] text-stone-400">
-                      {[item.category_label || item.category, item.colour, item.finish]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </div>
-                  </div>
-                  <div className="text-right text-sm">
-                    {item.unit_price != null && (
-                      <div className="font-medium">{formatMoney(item.unit_price)}</div>
-                    )}
-                    {item.is_approved && (
-                      <div className="text-[11px] text-emerald-600">Approved</div>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-3 text-sm text-stone-400">
-              {phase
-                ? "No approved selections for this phase yet."
-                : "This stage does not have product selections."}
-            </p>
-          )}
-        </section>
+        <PhaseRecords
+          projectId={projectId!}
+          stageKey={stageKey as string}
+          documents={(detail as any).documents || []}
+          items={detail.selection_items || []}
+          phase={phase}
+        />
 
         {/* Submit for review */}
         {canSubmit && (
