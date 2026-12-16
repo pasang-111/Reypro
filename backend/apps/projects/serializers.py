@@ -780,6 +780,7 @@ class CatalogProductListSerializer(serializers.ModelSerializer):
     category_label = serializers.SerializerMethodField()
     subcategory_label = serializers.SerializerMethodField()
     phase = serializers.SerializerMethodField()
+    images = serializers.SerializerMethodField()
 
     class Meta:
         model = CatalogProduct
@@ -797,11 +798,21 @@ class CatalogProductListSerializer(serializers.ModelSerializer):
             "unit_price",
             "unit",
             "display_image_url",
+            "images",
             "colour_options",
             "package_tier",
             "is_upgrade",
             "is_active",
             "sort_order",
+        ]
+
+    def get_images(self, obj):
+        # Colour-tagged photos so the card can swap on colour click (prefetched: no extra queries)
+        request = self.context.get("request")
+        return [
+            {"url": _abs_media_url(im.display_url, request), "colour_label": im.colour_label or "", "is_primary": im.is_primary}
+            for im in sorted(obj.gallery_images.all(), key=lambda im: (im.sort_order, im.id))
+            if im.display_url
         ]
 
     def get_phase(self, obj):
