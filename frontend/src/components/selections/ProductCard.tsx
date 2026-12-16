@@ -12,6 +12,8 @@ export type InclusionStatus = "included" | "upgrade" | "unavailable";
 export type ProductImageRef = {
   url: string;
   colour_label?: string;
+  /** id of the real ColourFinish this photo shows (preferred over colour_label) */
+  colour_finish?: number | null;
   is_primary?: boolean;
   sort_order?: number;
 };
@@ -29,6 +31,8 @@ export type FinishOption = {
   colour_state?: string | null;
   variant_id?: number | null;
   image_url?: string;
+  /** every photo that shows this finish */
+  image_urls?: string[];
 };
 
 export type ProductCardData = {
@@ -95,6 +99,7 @@ function normalizeImages(product: ProductCardData): ProductImageRef[] {
         return {
           url,
           colour_label: (im as ProductImageRef).colour_label || "",
+          colour_finish: (im as ProductImageRef).colour_finish ?? null,
           is_primary: !!(im as ProductImageRef).is_primary,
           sort_order: (im as ProductImageRef).sort_order ?? i,
         };
@@ -120,8 +125,20 @@ function colourMatches(label: string, colour: string) {
   return a === b || a.includes(b) || b.includes(a);
 }
 
-/** Exact label match wins; otherwise fall back to the forgiving match. */
-function findColourIndex(gallery: { colour_label?: string }[], colour: string) {
+type GalleryImg = { url: string; colour_label?: string; colour_finish?: number | null; is_primary?: boolean };
+
+/** Does this photo show this colour? A real finish link wins; the typed label is the fallback. */
+function imageShowsColour(g: GalleryImg, colour: string, finishId?: number | null) {
+  if (finishId && g.colour_finish === finishId) return true;
+  return colourMatches(g.colour_label || "", colour);
+}
+
+/** Best photo for a colour: linked finish, then exact label, then forgiving label match. */
+function findColourIndex(gallery: GalleryImg[], colour: string, finishId?: number | null) {
+  if (finishId) {
+    const linked = gallery.findIndex((g) => g.colour_finish === finishId);
+    if (linked >= 0) return linked;
+  }
   const exact = gallery.findIndex((g) => colourKey(g.colour_label || "") === colourKey(colour) && colourKey(colour));
   if (exact >= 0) return exact;
   return gallery.findIndex((g) => colourMatches(g.colour_label || "", colour));
@@ -175,15 +192,35 @@ export function ProductCard({
   loading?: boolean;
 }) {
   // Stable deps: the parent spreads a new product object on every render.
-  const gallery = useMemo(() => {
-    const list = normalizeImages(product);
-    // A finish's own photo goes first for that colour.
-    const own = (product.finishOptions || [])
-      .filter((f) => f.image_url)
-      .map((f) => ({ url: mediaUrl(f.image_url), colour_label: f.name, is_primary: false }));
-    return [...list, ...own.filter((o) => !list.some((g) => g.url === o.url && colourKey(g.colour_label || "") === colourKey(o.colour_label)))];
+  // Content signature: the parent rebuilds these arrays every render, so key the memo on what they hold.
+  const gallerySig = [
+    product.imageUrl || "",
+    JSON.stringify(product.images || []),
+    JSON.stringify((product.finishOptions || []).map((f) => [f.id, f.name, f.image_url, f.image_urls])),
+  ].join("|");
+  const gallery = useMemo<GalleryImg[]>(() => {
+    const merged: ProductImageRef[] = normalizeImages(product).map((g) => ({ ...g }));
+    // Each finish's own photo(s) are tagged with that finish so a click always finds them.
+    for (const f of product.finishOptions || []) {
+      const urls = f.image_urls?.length ? f.image_urls : f.image_url ? [f.image_url] : [];
+      for (const raw of urls) {
+        const url = mediaUrl(raw);
+        if (!url) continue;
+        const at = merged.findIndex((g) => g.url === url);
+        if (at >= 0) {
+          merged[at] = {
+            ...merged[at],
+            colour_finish: merged[at].colour_finish ?? f.id ?? null,
+            colour_label: merged[at].colour_label || f.name,
+          };
+        } else {
+          merged.push({ url, colour_label: f.name, colour_finish: f.id ?? null, is_primary: false });
+        }
+      }
+    }
+    return merged;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [product.images, product.finishOptions, product.imageUrl]);
+  }, [gallerySig]);
   const finishOptions = product.finishOptions || [];
   const finishes = finishOptions.length
     ? finishOptions.map((f) => f.name)
@@ -194,6 +231,12 @@ export function ProductCard({
   );
   const [imgIdx, setImgIdx] = useState(0);
   const [hovered, setHovered] = useState(false);
+
+  // The finish whose name is the active colour (null when none matches - never guess the first one)
+  const exactFinish = useMemo(
+    () => finishOptions.find((f) => colourKey(f.name) === colourKey(activeColour)) || null,
+    [finishOptions, activeColour]
+  );
 
   // Active finish option drives live price + inclusion badge
   const activeFinish = useMemo(() => {
@@ -229,7 +272,7 @@ export function ProductCard({
   useEffect(() => {
     const key = colourKey(activeColour);
     if (key && gallery.length) {
-      const match = findColourIndex(gallery, activeColour);
+      const match = findColourIndex(gallery, activeColour, exactFinish?.id);
       if (match >= 0) {
         setImgIdx(match);
         return;
@@ -239,7 +282,7 @@ export function ProductCard({
       const primary = gallery.findIndex((g) => g.is_primary);
       setImgIdx(primary >= 0 ? primary : 0);
     }
-  }, [activeColour, gallery]);
+  }, [activeColour, gallery, exactFinish]);
 
   // Keep in sync if parent changes activeColour
   useEffect(() => {
@@ -257,16 +300,16 @@ export function ProductCard({
   const colourGallery = useMemo(() => {
     const key = colourKey(activeColour);
     if (!key) return gallery;
-    const matched = gallery.filter((g) => colourMatches(g.colour_label || "", activeColour));
+    const matched = gallery.filter((g) => imageShowsColour(g, activeColour, exactFinish?.id));
     return matched.length ? matched : gallery;
-  }, [gallery, activeColour]);
+  }, [gallery, activeColour, exactFinish]);
 
   function pickColour(c: string) {
     setActiveColour(c);
     onColourChange?.(product, c);
     // If colour-specific images exist, start at first of that set
-    const key = colourKey(c);
-    const match = findColourIndex(gallery, c);
+    const fin = finishOptions.find((f) => colourKey(f.name) === colourKey(c));
+    const match = findColourIndex(gallery, c, fin?.id);
     if (match >= 0) setImgIdx(match);
   }
 
@@ -436,7 +479,8 @@ export function ProductCard({
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             {finishes.slice(0, 8).map((f) => {
               const isActive = colourKey(activeColour) === colourKey(f);
-              const hasImage = gallery.some((g) => colourMatches(g.colour_label || "", f));
+              const finOpt = finishOptions.find((o) => colourKey(o.name) === colourKey(f));
+              const hasImage = gallery.some((g) => imageShowsColour(g, f, finOpt?.id));
               return (
                 <button
                   key={f}
