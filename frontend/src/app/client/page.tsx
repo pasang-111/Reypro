@@ -37,7 +37,7 @@ export default function ClientHomePage() {
 
   const [extraSelections, setExtraSelections] = useState<SelectionItem[]>([]);
 
-  useEffect(() => {
+   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
@@ -51,24 +51,17 @@ export default function ClientHomePage() {
           return;
         }
         const first = list[0];
-        const detail = await apiFetch<ProjectDetail>(
-          `/api/client/projects/${first.id}/`
-        );
+
+        const [detail, sels] = await Promise.all([
+          apiFetch<ProjectDetail>(`/api/client/projects/${first.id}/`),
+          apiFetch<SelectionItem[] | { results: SelectionItem[] }>(
+            `/api/client/projects/${first.id}/selections/`
+          ).catch(() => [] as SelectionItem[]),
+        ]);
         if (cancelled) return;
         setProject(detail);
-
-        // Always load selections from dedicated endpoint (detail may omit or lag)
-        try {
-          const sels = await apiFetch<SelectionItem[] | { results: SelectionItem[] }>(
-            `/api/client/projects/${first.id}/selections/`
-          );
-          if (!cancelled) {
-            const arr = Array.isArray(sels) ? sels : sels?.results || [];
-            setExtraSelections(arr);
-          }
-        } catch {
-          if (!cancelled) setExtraSelections([]);
-        }
+        const arr = Array.isArray(sels) ? sels : (sels as any)?.results || [];
+        setExtraSelections(arr);
       } catch {
         /* offline / unauth */
       } finally {
