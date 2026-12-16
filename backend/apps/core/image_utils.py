@@ -73,6 +73,38 @@ def _media_name(value: str):
     return None
 
 
+MAX_IMAGE_DIM = 1600  # longest side, px - plenty for catalogue cards and the config modal
+
+
+def _optimize_image(raw: bytes, ext: str):
+    """Downscale + re-encode big uploads so catalogue pages load fast.
+    A 6 MB phone photo becomes ~150-300 KB. Falls back to the original on any problem
+    (SVG/GIF are left alone)."""
+    if ext.lower() in ("svg", "gif"):
+        return raw, ext
+    try:
+        import io
+        from PIL import Image, ImageOps
+
+        img = Image.open(io.BytesIO(raw))
+        img = ImageOps.exif_transpose(img)
+        if max(img.size) > MAX_IMAGE_DIM:
+            img.thumbnail((MAX_IMAGE_DIM, MAX_IMAGE_DIM), Image.LANCZOS)
+        out = io.BytesIO()
+        has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+        if has_alpha:
+            img.convert("RGBA").save(out, "WEBP", quality=85, method=4)
+            new_ext = "webp"
+        else:
+            img.convert("RGB").save(out, "JPEG", quality=84, optimize=True, progressive=True)
+            new_ext = "jpg"
+        data = out.getvalue()
+        return (data, new_ext) if len(data) < len(raw) else (raw, ext)
+    except Exception:
+        return raw, ext
+
+
+
 def parse_image_value(value, prefix="img"):
     """
     Returns one of:
@@ -102,6 +134,7 @@ def parse_image_value(value, prefix="img"):
             raise ImageInputError("Uploaded image is empty.")
         if len(raw) > MAX_IMAGE_BYTES:
             raise ImageInputError("Image is larger than 10 MB.")
+        raw, ext = _optimize_image(raw, ext)
         return ("file", ContentFile(raw, name=f"{prefix}_{uuid.uuid4().hex[:12]}.{ext}"))
 
     name = _media_name(value)
