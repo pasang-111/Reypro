@@ -612,7 +612,66 @@ class CatalogProductSerializer(serializers.ModelSerializer):
         required=False,
         queryset=ReyproProject.objects.all(),
     )
+class CatalogProductListSerializer(serializers.ModelSerializer):
+    """
+    Lightweight payload for marketplace grids.
+    One primary image only — no full gallery, no project_ids, no long description.
+    """
+    display_image_url = serializers.SerializerMethodField()
+    category_label = serializers.SerializerMethodField()
+    subcategory_label = serializers.SerializerMethodField()
+    phase = serializers.SerializerMethodField()
 
+    class Meta:
+        model = CatalogProduct
+        fields = [
+            "id",
+            "brand",
+            "selection_category",
+            "category_label",
+            "subcategory",
+            "subcategory_label",
+            "phase",
+            "name",
+            "sku",
+            "supplier",
+            "unit_price",
+            "unit",
+            "display_image_url",
+            "colour_options",
+            "package_tier",
+            "is_upgrade",
+            "is_active",
+            "sort_order",
+        ]
+
+    def get_phase(self, obj):
+        from apps.projects.phase_utils import normalize_phase
+        return normalize_phase(getattr(obj, "phase", None))
+
+    def get_display_image_url(self, obj):
+        # Prefer first prefetched gallery image, else legacy image_url
+        imgs = list(getattr(obj, "_prefetched_objects_cache", {}).get("gallery_images") or [])
+        if not imgs:
+            try:
+                imgs = list(obj.gallery_images.all())
+            except Exception:
+                imgs = []
+        if imgs:
+            imgs = sorted(imgs, key=lambda im: (im.sort_order, im.id))
+            url = getattr(imgs[0], "display_url", None) or getattr(imgs[0], "image_url", None)
+            return _abs_media_url(url, self.context.get("request"))
+        return _abs_media_url(obj.display_image_url, self.context.get("request"))
+
+    def get_category_label(self, obj):
+        if obj.selection_category_id:
+            return obj.selection_category.label
+        return ""
+
+    def get_subcategory_label(self, obj):
+        if obj.subcategory_id:
+            return obj.subcategory.label
+        return ""
     class Meta:
         model = CatalogProduct
         fields = [
