@@ -697,7 +697,7 @@ class ClientCatalogProductsView(APIView):
 
             colour = (request.query_params.get("colour") or "").strip() or None
             data = list(data)
-            if not annotate_catalog_rows(project, products, data, colour=colour):
+            if not annotate_catalog_rows(project, products, data, colour=colour, phase=request.query_params.get("phase")):
                 # Marketplace locked until a contract is active
                 return Response({
                     "results": [],
