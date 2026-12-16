@@ -82,7 +82,8 @@ class ClientSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         profile_data = validated_data.pop("profile", {})
         brands = profile_data.pop("brands", [])
-        password = validated_data.pop("password", None) or "ChangeMe123!"
+        # Blank = no usable password; the client sets one with "Forgot password"
+        password = validated_data.pop("password", None) or None
         email = validated_data["email"]
 
         user = User.objects.create_user(
@@ -160,7 +161,9 @@ class ClientViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = (
             User.objects.filter(
-                Q(profile__role=Role.CLIENT) | Q(profile__is_client=True)
+                Q(profile__role=Role.CLIENT) | Q(profile__is_client=True),
+                is_staff=False,
+                is_superuser=False,
             )
             .select_related("profile")
             .prefetch_related("profile__brands")
@@ -186,6 +189,9 @@ class ClientViewSet(viewsets.ModelViewSet):
         DELETE /clients/{id}/            -> permanently deletes the client AND their projects
         DELETE /clients/{id}/?soft=true  -> only deactivates the account
         """
+        profile = getattr(request.user, "profile", None)
+        if not (request.user.is_superuser or (profile and profile.role in ("admin", "office"))):
+            return Response({"detail": "Only admin/office can delete clients."}, status=403)
         instance = self.get_object()
         if instance.pk == request.user.pk:
             return Response({"detail": "You cannot delete your own account."}, status=400)
