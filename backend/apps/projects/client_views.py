@@ -687,67 +687,24 @@ class ClientCatalogProductsView(APIView):
         if subcategory and str(subcategory).isdigit():
             qs = qs.filter(subcategory_id=subcategory)
         qs = _products_for_project(qs, project)
-        qs = qs.order_by("sort_order", "name")
-        data = CatalogProductSerializer(qs, many=True, context={"request": request}).data
-        # Attach package-aware model upgrade prices (PDF §3–4) for the scoped project
+        qs = qs.order_by("sort_order", "name").prefetch_related("gallery_images", "projects")
+        products = list(qs)
+        data = CatalogProductSerializer(products, many=True, context={"request": request}).data
+        # Package-aware prices + exact catalogue colours/finishes for the scoped project.
+        # Bulk resolver: constant number of queries however many products there are.
         if project is not None:
-            from apps.projects.pricing import (
-                project_package, resolve_model_price, active_contract,
-                confirmed_colour_for_product,
-            )
-            pkg = project_package(project)
+            from apps.projects.pricing_bulk import annotate_catalog_rows
+
             colour = (request.query_params.get("colour") or "").strip() or None
-            if active_contract(project) is None:
-                # Marketplace locked — return empty list with lock signal
+            data = list(data)
+            if not annotate_catalog_rows(project, products, data, colour=colour):
+                # Marketplace locked until a contract is active
                 return Response({
                     "results": [],
                     "marketplace_locked": True,
                     "message": "Available once your contract is signed.",
                     "package": None,
                 })
-            for row, prod in zip(data, qs):
-                colour_arg = colour
-                if not colour_arg:
-                    confirmed = confirmed_colour_for_product(project, prod)
-                    if confirmed is not None:
-                        colour_arg = str(confirmed.id)
-                resolved = resolve_model_price(prod, pkg, colour_name=colour_arg, project=project)
-                state = resolved.get("state") or resolved.get("status") or "unavailable"
-                # Colour Studio choice is shown on the product itself (one source of truth)
-                _cf = confirmed_colour_for_product(project, prod)
-                row["confirmed_colour"] = (
-                    {"id": _cf.id, "name": _cf.name, "swatch": _cf.swatch or ""} if _cf else None
-                )
-                effective = state
-                if state != "unavailable":
-                    effective = resolved.get("effective_state") or state
-                row["effective_state"] = effective
-                row["colour_state"] = resolved.get("colour_state")
-                row["colour_lump_sum"] = resolved.get("colour_lump_sum")
-                row["state"] = state
-                row["badge"] = state
-                row["price_inc_gst"] = resolved.get("price_inc_gst") or resolved.get("unit_price")
-                # compatibility aliases (one release)
-                row["package_tier"] = pkg
-                row["inclusion"] = state
-                row["is_upgrade"] = state == "upgrade"
-                if resolved.get("unit_price") is not None:
-                    row["unit_price"] = resolved["unit_price"]
-                if resolved.get("variant_id"):
-                    row["variant_id"] = resolved["variant_id"]
-                if state == "unavailable":
-                    row["is_available"] = False
-                    row["unit_price"] = None
-                    row["price_inc_gst"] = None
-                # Per-finish options so UI can swap colour ↔ price ↔ image live
-                try:
-                    from apps.projects.pricing import finish_options_for_product
-                    row["finish_options"] = finish_options_for_product(project, prod, pkg)
-                    # Keep colour_options in sync for legacy UI
-                    if row["finish_options"] and not row.get("colour_options"):
-                        row["colour_options"] = [f["name"] for f in row["finish_options"]]
-                except Exception:
-                    row["finish_options"] = []
         return Response(data)
 
 
