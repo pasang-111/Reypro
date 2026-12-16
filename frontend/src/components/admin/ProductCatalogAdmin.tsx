@@ -331,11 +331,22 @@ export function ProductCatalogAdmin() {
   const [form, setForm] = useState(emptyForm);
   const [colours, setColours] = useState<string[]>([]);
   const [imageUrls, setImageUrls] = useState<string[]>([]);
+  /** Which real colour/finish each photo shows, keyed by the photo's URL (survives reordering/removal). */
+  const [imageTags, setImageTags] = useState<Record<string, { finish: number | ""; label: string }>>({});
+  const [finishList, setFinishList] = useState<{ id: number; name: string; swatch: string; group: string }[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast>(null);
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [filterCat, setFilterCat] = useState<number | "">("");
+
+  useEffect(() => {
+    apiFetch<{ id: number; name: string; swatch: string; group: string }[]>(
+      "/api/supervisor/catalog-products/colour-finishes/"
+    )
+      .then((rows) => setFinishList(Array.isArray(rows) ? rows : []))
+      .catch(() => setFinishList([]));
+  }, []);
 
   function notify(msg: string, tone: "ok" | "err" = "ok") {
     setToast({ msg, tone });
@@ -446,6 +457,7 @@ export function ProductCatalogAdmin() {
     });
     setColours([]);
     setImageUrls([]);
+    setImageTags({});
     setError(null);
     setOpen(true);
   }
@@ -471,6 +483,14 @@ export function ProductCatalogAdmin() {
     });
     setColours(parseColours((p as any).colour_options));
     setImageUrls(productImagesList(p));
+    const tags: Record<string, { finish: number | ""; label: string }> = {};
+    const rawImgs = Array.isArray((p as any).images) ? ((p as any).images as any[]) : [];
+    for (const im of rawImgs) {
+      const url = typeof im === "string" ? im : String(im?.url || im?.display_url || im?.image_url || "").trim();
+      if (!url || typeof im === "string") continue;
+      tags[url] = { finish: im.colour_finish ?? "", label: String(im.colour_label || "") };
+    }
+    setImageTags(tags);
     setError(null);
     setOpen(true);
   }
@@ -504,13 +524,19 @@ export function ProductCatalogAdmin() {
         project_ids: form.project_ids,
         colour_options: colours,
         image_url: imageUrls[0] || "",
-        images: imageUrls.map((url, i) => ({
-          url,
-          // Pair image i with colour i when counts align; otherwise leave blank (shared gallery)
-          colour_label: colours[i] || colours[0] || "",
-          is_primary: i === 0,
-          sort_order: i,
-        })),
+        images: imageUrls.map((url, i) => {
+          // The photo is tied to the real colour/finish chosen for it - never guessed from position.
+          const tag = imageTags[url];
+          const finishId = tag?.finish === "" || tag?.finish == null ? null : Number(tag.finish);
+          const finish = finishId ? finishList.find((f) => f.id === finishId) : undefined;
+          return {
+            url,
+            colour_finish: finishId,
+            colour_label: finish ? finish.name : tag?.label || "",
+            is_primary: i === 0,
+            sort_order: i,
+          };
+        }),
       };
 
       if (editing) {
@@ -1009,7 +1035,7 @@ export function ProductCatalogAdmin() {
           <Field
             label="Product images"
             className="sm:col-span-2"
-            hint="First image is primary. Image order maps to colour order (1st image → 1st colour). Click a colour on the card to swap photos."
+            hint="First image is primary. Choose which colour/finish each photo shows - clicking that colour on the product card swaps to it."
           >
             <div className="flex flex-wrap gap-3">
               {imageUrls.map((url, i) => (
@@ -1033,9 +1059,32 @@ export function ProductCatalogAdmin() {
                       Primary
                     </span>
                   )}
-                  <div className="mt-1 truncate text-center text-[9px] text-stone-500">
-                    {colours[i] || colours[0] || "Any colour"}
-                  </div>
+                  <select
+                    value={imageTags[url]?.finish ?? ""}
+                    onChange={(e) =>
+                      setImageTags((prev) => ({
+                        ...prev,
+                        [url]: {
+                          finish: e.target.value === "" ? "" : Number(e.target.value),
+                          label: prev[url]?.label || "",
+                        },
+                      }))
+                    }
+                    title="Which colour/finish does this photo show?"
+                    className="mt-1 w-20 rounded border border-stone-200 bg-white px-0.5 py-0.5 text-[9px] text-stone-700"
+                  >
+                    <option value="">Any colour</option>
+                    {finishList.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.group ? `${f.group} · ${f.name}` : f.name}
+                      </option>
+                    ))}
+                  </select>
+                  {!imageTags[url]?.finish && imageTags[url]?.label ? (
+                    <div className="truncate text-center text-[8px] text-amber-600" title="Typed label not linked to a real colour">
+                      {imageTags[url].label} (unlinked)
+                    </div>
+                  ) : null}
                 </div>
               ))}
 
