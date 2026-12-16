@@ -14,15 +14,16 @@ from apps.projects.models import (
     ReyproProject, VariationOrder, SelectionCategoryItem, ProjectColourSelection,
     AuditLog,
 )
+from apps.accounts.permissions import can_access_project
 from apps.projects.office_views import IsOffice, _is_office
 from apps.projects.pricing import variation_breakdown, active_contract, gst_rate
 
 
 def _get_project(user, pk):
-    try:
-        return ReyproProject.objects.get(pk=pk)
-    except ReyproProject.DoesNotExist:
+    project = ReyproProject.objects.filter(pk=pk).first()
+    if project is None or not can_access_project(user, project):
         return None
+    return project
 
 
 class ProjectVariationView(APIView):
@@ -134,6 +135,8 @@ class VariationSignView(APIView):
         project = _get_project(request.user, pk)
         if not project:
             return Response({"detail": "Not found"}, status=404)
+        if project.client_id != request.user.id:
+            return Response({"detail": "Only the homeowner can sign this variation."}, status=403)
         typed_name = (request.data.get("typed_name") or "").strip()
         if not typed_name:
             return Response({"detail": "typed_name required"}, status=400)
