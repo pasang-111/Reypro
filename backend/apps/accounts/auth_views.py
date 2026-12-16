@@ -238,4 +238,3 @@ class PasswordResetConfirmView(APIView):
             ip_address=_client_ip(request),
         )
         return Response({"detail": "Password has been reset successfully. You can now log in."})
-````
