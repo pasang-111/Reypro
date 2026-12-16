@@ -119,7 +119,54 @@ export type ApiOptions = RequestInit & {
   role?: AuthRole;
 };
 
+/**
+ * PERFORMANCE: identical GETs that are already in flight share ONE network request
+ * (several components asking for the same endpoint on mount used to each fire their own).
+ */
+const inflight = new Map<string, Promise<any>>();
+
 export async function apiFetch<T = any>(path: string, options: ApiOptions = {}): Promise<T> {
+  const method = (options.method || "GET").toUpperCase();
+  if (method !== "GET" || options.body || options.signal) return apiFetchRaw<T>(path, options);
+  const role: AuthRole = options.role ?? roleForPath();
+  const key = `${role}:${getAccessToken(role) || ""}:${path}`;
+  const hit = inflight.get(key);
+  if (hit) return hit as Promise<T>;
+  const p = apiFetchRaw<T>(path, options).finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
+/**
+ * Short-lived client cache for data that rarely changes but is requested on EVERY page
+ * (current user, brands, ...). The shells remount on each navigation; without this each
+ * click re-downloaded them before the page could start loading its own data.
+ * Keyed by token so two users on one browser never share entries.
+ */
+const apiCache = new Map<string, { t: number; data: any }>();
+
+export async function apiFetchCached<T = any>(
+  path: string,
+  opts: { ttlMs?: number; role?: AuthRole } = {}
+): Promise<T> {
+  const role: AuthRole = opts.role ?? roleForPath();
+  const key = `${role}:${(getAccessToken(role) || "").slice(-16)}:${path}`;
+  const hit = apiCache.get(key);
+  if (hit && Date.now() - hit.t < (opts.ttlMs ?? 60_000)) return hit.data as T;
+  const data = await apiFetch<T>(path, { role });
+  apiCache.set(key, { t: Date.now(), data });
+  return data;
+}
+
+/** Drop cached entries (all, or those whose path starts with `prefix`) after a write. */
+export function invalidateApiCache(prefix?: string) {
+  if (!prefix) return apiCache.clear();
+  Array.from(apiCache.keys()).forEach((k) => {
+    if (k.split(":").slice(2).join(":").startsWith(prefix)) apiCache.delete(k);
+  });
+}
+
+async function apiFetchRaw<T = any>(path: string, options: ApiOptions = {}): Promise<T> {
   const { role: forcedRole, ...init } = options;
   // Decide the slot once, at request time. If the user navigates while the
   // request is in flight, a 401 still only affects the slot that sent it.
