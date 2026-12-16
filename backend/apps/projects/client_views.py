@@ -651,11 +651,13 @@ def _release_reopened_approvals(project):
 
 
 class ClientCatalogProductsView(APIView):
-    """GET /api/client/catalog-products/ — active catalogue for client marketplace."""
+    """GET /api/client/catalog-products/ — slim catalogue for client marketplace."""
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from apps.projects.serializers import CatalogProductListSerializer
+
         qs = CatalogProduct.objects.filter(is_active=True).select_related(
             "brand", "selection_category", "subcategory"
         )
@@ -667,7 +669,6 @@ class ClientCatalogProductsView(APIView):
             "selection_category"
         )
         if brand_id:
-            # this project's brand plus products shared with every brand
             qs = qs.filter(Q(brand_id=brand_id) | Q(brand__isnull=True))
         if phase:
             from apps.projects.phase_utils import phase_filter_values
@@ -686,26 +687,46 @@ class ClientCatalogProductsView(APIView):
         subcategory = request.query_params.get("subcategory")
         if subcategory and str(subcategory).isdigit():
             qs = qs.filter(subcategory_id=subcategory)
+
         qs = _products_for_project(qs, project)
-        qs = qs.order_by("sort_order", "name").prefetch_related("gallery_images", "projects")
-        products = list(qs)
-        data = CatalogProductSerializer(products, many=True, context={"request": request}).data
-        # Package-aware prices + exact catalogue colours/finishes for the scoped project.
-        # Bulk resolver: constant number of queries however many products there are.
+        # Only primary-ish gallery rows; keep prefetch tight
+        qs = (
+            qs.order_by("sort_order", "name")
+            .prefetch_related("gallery_images")
+        )
+        # Hard safety cap so a bad catalogue can't melt the worker
+        products = list(qs[:500])
+        data = CatalogProductListSerializer(
+            products, many=True, context={"request": request}
+        ).data
+
         if project is not None:
             from apps.projects.pricing_bulk import annotate_catalog_rows
 
             colour = (request.query_params.get("colour") or "").strip() or None
             data = list(data)
-            if not annotate_catalog_rows(project, products, data, colour=colour, phase=request.query_params.get("phase")):
-                # Marketplace locked until a contract is active
-                return Response({
-                    "results": [],
-                    "marketplace_locked": True,
-                    "message": "Available once your contract is signed.",
-                    "package": None,
-                })
-        return Response(data)
+            if not annotate_catalog_rows(
+                project,
+                products,
+                data,
+                colour=colour,
+                phase=request.query_params.get("phase"),
+            ):
+                resp = Response(
+                    {
+                        "results": [],
+                        "marketplace_locked": True,
+                        "message": "Available once your contract is signed.",
+                        "package": None,
+                    }
+                )
+                resp["Cache-Control"] = "private, max-age=30"
+                return resp
+
+        resp = Response(data)
+        # Browser can reuse for 60s; still authenticated so private
+        resp["Cache-Control"] = "private, max-age=60"
+        return resp
 
 
 class ClientSelectionCategoriesView(APIView):
