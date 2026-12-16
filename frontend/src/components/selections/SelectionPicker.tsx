@@ -162,6 +162,23 @@ function finishForColour(p: CatalogProduct, colour: string): FinishOpt | null {
   return opts.find((o) => (o.name || "").toLowerCase() === key) || opts[0] || null;
 }
 
+/** Pick the product photo tagged with this colour; fall back to the main image. */
+function photoForColour(p: CatalogProduct, colour?: string): string {
+  const main = mediaUrl((p as any).display_image_url || (p as any).image_url);
+  const imgs = Array.isArray((p as any).images) ? ((p as any).images as any[]) : [];
+  const key = (colour || "").trim().toLowerCase();
+  if (!key || !imgs.length) return main;
+  const norm = (im: any) => ({
+    url: mediaUrl(typeof im === "string" ? im : im?.url || im?.display_url || im?.image_url || ""),
+    label: String(typeof im === "string" ? "" : im?.colour_label || "").trim().toLowerCase(),
+  });
+  const list = imgs.map(norm).filter((x) => x.url);
+  const hit =
+    list.find((x) => x.label && x.label === key) ||
+    list.find((x) => x.label && (x.label.includes(key) || key.includes(x.label)));
+  return hit ? hit.url : main;
+}
+
 function ProductImage({ src, name, icon }: { src?: string; name: string; icon?: string }) {
   const [failed, setFailed] = useState(false);
   if (!src || failed) {
@@ -187,6 +204,8 @@ export function SelectionPicker({
 }: Props) {
   const [products, setProducts] = useState<CatalogProduct[]>([]);
   const [cart, setCart] = useState<Record<string, PickerLine>>({});
+  /** Colour the user is hovering / last clicked per product → swaps the card photo */
+  const [previewColour, setPreviewColour] = useState<Record<number, string>>({});
   const [savedKeys, setSavedKeys] = useState<string>("");
   const [search, setSearch] = useState("");
   const [activeCat, setActiveCat] = useState<number | null>(null); // null = overview
@@ -878,7 +897,7 @@ export function SelectionPicker({
                     )}
                   >
                     <div className="relative aspect-[4/3] overflow-hidden bg-stone-100">
-                      <ProductImage src={mediaUrl(p.display_image_url || p.image_url)} name={p.name} icon={p.category_icon} />
+                      <ProductImage src={photoForColour(p, previewColour[p.id])} name={p.name} icon={p.category_icon} />
                       <div className="absolute left-3 top-3">
                         {upgrade ? (
                           <span className="rounded-full bg-[var(--rc-charcoal)]/90 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[var(--rc-gold)] backdrop-blur">
@@ -936,7 +955,8 @@ export function SelectionPicker({
                                 type="button"
                                 aria-pressed={on}
                                 disabled={readOnly || unavailable}
-                                onClick={() => toggle(p, c)}
+                                onClick={() => { setPreviewColour((m) => ({ ...m, [p.id]: c })); toggle(p, c); }}
+                                onMouseEnter={() => setPreviewColour((m) => ({ ...m, [p.id]: c }))}
                                 title={unavailable ? `${c} — not in package` : (finPrice > 0 ? `${c} · +$${finPrice}` : c)}
                                 className={cn(
                                   "flex items-center gap-1.5 rounded-full border py-1 pl-1.5 pr-3 text-xs font-medium transition active:scale-[0.95]",
