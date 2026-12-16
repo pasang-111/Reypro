@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { apiFetch, formatMoney } from "@/lib/api";
+import { SelectionGroups } from "@/components/client/SelectionGroups";
 import { pickProject } from "@/lib/stages";
 
 export const CART_EVENT = "reypro:cart";
@@ -87,18 +88,15 @@ export function CartButton() {
               {cart?.phases.map((p: any) => (
                 <section key={p.phase} className="mb-4">
                   <h3 className="text-sm font-bold">{p.label}</h3>
-                  {p.lines.map((l: any) => (
-                    <div key={l.id} className="flex items-center gap-2 border-b py-2 text-sm">
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate">{l.name}</div>
-                        <div className="text-xs text-stone-500">{[l.colour, l.state === "upgrade" ? `+${formatMoney(l.line_total)}` : "Included"].filter(Boolean).join(", ")}</div>
-                      </div>
+                  {p.lock_reason && <p className="text-xs text-rose-700">{p.lock_reason}</p>}
+                  <p className="mb-2 text-xs text-stone-500">{p.included_count} included · {p.upgrade_count} upgrades · {formatMoney(p.upgrade_total)}</p>
+                  <SelectionGroups lines={p.lines} actions={(l) => (
+                    <div className="flex items-center gap-2">
                       <button type="button" aria-label="Less" disabled={busy || Number(l.quantity) <= 1} onClick={() => change(l.id, Number(l.quantity) - 1)}>−</button>
-                      <span>{Number(l.quantity)}</span>
                       <button type="button" aria-label="More" disabled={busy} onClick={() => change(l.id, Number(l.quantity) + 1)}>+</button>
                       <button type="button" className="text-xs text-rose-700 underline" disabled={busy} onClick={() => change(l.id)}>Remove</button>
                     </div>
-                  ))}
+                  )} />
                 </section>
               ))}
             </div>
