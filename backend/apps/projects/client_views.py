@@ -738,6 +738,89 @@ class ClientCatalogProductsView(APIView):
         return resp
 
 
+class ClientMarketplaceBootstrapView(APIView):
+    """GET /api/client/marketplace-bootstrap/?phase=<phase>[&project=<id>]
+
+    Everything the marketplace needs in one request: project, categories,
+    products, existing selections and phase access. Applies the same scoping
+    rules as the individual catalogue / category / selection endpoints.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        project, _, err = _scope_from_request(request)
+        if err:
+            return err
+        if project is None:
+            project = _client_projects_qs(request.user).order_by("-updated_at").first()
+
+        payload = {
+            "project": None,
+            "categories": [],
+            "products": [],
+            "selections": [],
+            "phase_access": [],
+            "marketplace_locked": False,
+            "message": None,
+        }
+        if project is None:
+            payload["message"] = "No project found for your account"
+            return Response(payload)
+
+        from apps.projects.phase_utils import phase_filter_values
+        from apps.projects.pricing_bulk import annotate_catalog_rows
+        from apps.projects.serializers import CatalogProductListSerializer
+        from apps.projects.workflow import phase_access_for_project
+
+        context = {"request": request}
+        phase = request.query_params.get("phase")
+        brand_q = Q(brand_id=project.brand_id) | Q(brand__isnull=True)
+
+        payload["project"] = ReyproProjectListSerializer(project, context=context).data
+        payload["phase_access"] = phase_access_for_project(project)
+
+        categories = SelectionCategory.objects.filter(
+            brand_q, is_active=True, pk__in=_categories_with_assigned_products(project)
+        )
+        products_qs = CatalogProduct.objects.filter(brand_q, is_active=True).select_related(
+            "brand", "selection_category", "subcategory"
+        )
+        selections = project.selection_items.select_related(
+            "selection_category", "subcategory", "catalog_product"
+        ).prefetch_related("images", "catalog_product__gallery_images")
+
+        if phase:
+            values = phase_filter_values(phase)
+            categories = categories.filter(phase__in=values)
+            products_qs = products_qs.filter(
+                Q(phase__in=values)
+                | Q(selection_category__phase__in=values)
+                | Q(subcategory__phase__in=values)
+            )
+            selections = selections.filter(phase__in=values)
+
+        products = list(
+            _products_for_project(products_qs, project)
+            .order_by("sort_order", "name")
+            .prefetch_related("gallery_images")[:500]
+        )
+        rows = list(CatalogProductListSerializer(products, many=True, context=context).data)
+        if products and not annotate_catalog_rows(project, products, rows, phase=phase):
+            payload["marketplace_locked"] = True
+            payload["message"] = "Available once your contract is signed."
+            return Response(payload)
+
+        payload["categories"] = SelectionCategorySerializer(
+            categories.order_by("sort_order", "label"), many=True
+        ).data
+        payload["products"] = rows
+        payload["selections"] = SelectionCategoryItemSerializer(
+            selections, many=True, context=context
+        ).data
+        return Response(payload)
+
+
 class ClientSelectionCategoriesView(APIView):
     """GET /api/client/selection-categories/"""
 
