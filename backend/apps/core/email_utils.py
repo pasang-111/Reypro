@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import mimetypes
 import os
+import threading
 from email.mime.image import MIMEImage
 from typing import Iterable
 
@@ -347,7 +348,11 @@ def send_action_email(
                 except Exception as e:
                     logger.warning("Failed to attach %s: %s", att, e)
 
-        msg.send(fail_silently=True)
+        # SMTP takes seconds (or hangs), so don't make the request wait for it
+        if settings.EMAIL_BACKEND.endswith("smtp.EmailBackend"):
+            threading.Thread(target=msg.send, kwargs={"fail_silently": True}).start()
+        else:
+            msg.send(fail_silently=True)
         return True
     except Exception as e:
         logger.exception("Email send failed to %s: %s", to_email, e)
