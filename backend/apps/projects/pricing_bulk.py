@@ -26,7 +26,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
-from apps.projects.pricing import ZERO, _money, _unavailable, split_gst
+from apps.projects.pricing import ZERO, _money, _unavailable, finish_image_urls, split_gst
 
 
 class PriceContext:
@@ -264,19 +264,11 @@ class PriceContext:
         seen: set[str] = set()
         images = self._images_for(product.id)
 
-        def img_for(key: str) -> str:
-            for im in images:
-                if (im.colour_label or "").strip().lower() == key:
-                    url = getattr(im, "display_url", None) or getattr(im, "image_url", "") or ""
-                    if url:
-                        return url
-            for im in images:  # "Oak" also finds a photo labelled "Natural Oak"
-                label = (im.colour_label or "").strip().lower()
-                if label and (label in key or key in label) and im.display_url:
-                    return im.display_url
-            return ""
+        def img_for(cf, name: str) -> list[str]:
+            # photo linked to this ColourFinish first, then exact label, then "Oak" ~ "Natural Oak"
+            return finish_image_urls(images, cf.id if cf else None, name)
 
-        def option(cf, name, key, resolved, vid, img):
+        def option(cf, name, key, resolved, vid, urls):
             return {
                 "id": cf.id if cf else None,
                 "name": name,
@@ -290,7 +282,8 @@ class PriceContext:
                 "colour_lump_sum": resolved.get("colour_lump_sum"),
                 "colour_state": resolved.get("colour_state"),
                 "variant_id": resolved.get("variant_id") or vid,
-                "image_url": img,
+                "image_url": urls[0] if urls else "",
+                "image_urls": urls,
             }
 
         active = sorted((v for v in self._variants_for(product.id) if v.is_active),
@@ -305,7 +298,7 @@ class PriceContext:
                 continue
             seen.add(key)
             resolved = self.resolve_model_price(product, colour_name=str(cf.id if cf else name))
-            options.append(option(cf, name, key, resolved, v.id, img_for(key)))
+            options.append(option(cf, name, key, resolved, v.id, img_for(cf, name)))
 
         if not options:  # legacy fallback: product.colour_options text
             raw = getattr(product, "colour_options", None) or []
@@ -316,7 +309,58 @@ class PriceContext:
                 if not name or name.lower() in seen:
                     continue
                 seen.add(name.lower())
-                options.append(option(None, name, name.lower(), self.resolve_model_price(product, colour_name=name), None, ""))
+                options.append(option(None, name, name.lower(), self.resolve_model_price(product, colour_name=name), None,
+                                      img_for(None, name)))
+        return options
+
+    def catalogue_finishes(self, product) -> list[dict]:
+        """
+        Finish options WITHOUT a contract (unpriced phases such as SOF).
+
+        Same shape as `finish_options` - real ColourFinish rows via variants, each with its
+        matching photo(s) - but no package lookup, so it works before any contract is active.
+        Callers mark every option included/free (`_all_included`).
+        """
+        options: list[dict] = []
+        seen: set[str] = set()
+        images = self._images_for(product.id)
+
+        def build(cf, name, vid):
+            urls = finish_image_urls(images, cf.id if cf else None, name)
+            return {
+                "id": cf.id if cf else None,
+                "name": name,
+                "slug": cf.slug if cf else name.lower().replace(" ", "-"),
+                "swatch": (cf.swatch if cf else "") or "",
+                "group": (cf.group.name if cf and cf.group_id else ""),
+                "state": "included", "effective_state": "included",
+                "unit_price": 0.0, "price_inc_gst": 0.0,
+                "colour_lump_sum": 0.0, "colour_state": "included",
+                "variant_id": vid,
+                "image_url": urls[0] if urls else "",
+                "image_urls": urls,
+            }
+
+        active = sorted((v for v in self._variants_for(product.id) if v.is_active),
+                        key=lambda v: (v.sort_order, v.id))
+        for v in active:
+            cf = v.colour_finish
+            name = (cf.name if cf else (v.colour_label or "")).strip()
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            options.append(build(cf, name, v.id))
+
+        if not options:  # legacy fallback: product.colour_options text
+            raw = getattr(product, "colour_options", None) or []
+            if isinstance(raw, str):
+                raw = [x.strip() for x in raw.split(",") if x.strip()]
+            for name in raw:
+                name = str(name).strip()
+                if not name or name.lower() in seen:
+                    continue
+                seen.add(name.lower())
+                options.append(build(None, name, None))
         return options
 
 
@@ -367,7 +411,7 @@ def annotate_catalog_rows(project, products, rows, colour: str | None = None, ph
     phases = [_product_phase(p, phase) for p in products]
     if not ctx.active and (not products or all(priced(ph) for ph in phases)):
         return False  # priced marketplace stays locked until a contract is active (SOF-only lists still serve)
-    ctx.preload(products) if ctx.active else None
+    ctx.preload(products)  # variants + photos are needed for finish photos even before a contract exists
     pkg = ctx.package_code
     for row, prod, ph in zip(rows, products, phases):
         if not priced(ph) or not ctx.active:
@@ -378,14 +422,14 @@ def annotate_catalog_rows(project, products, rows, colour: str | None = None, ph
                 "price_inc_gst": 0.0, "unit_price": 0.0, "package_tier": pkg, "inclusion": "included",
                 "is_upgrade": False, "is_available": True,
             })
-            if ctx.active:
-                try:
-                    opts = _all_included(ctx.finish_options(prod))
-                except Exception:
-                    opts = []
-                row["finish_options"] = opts
-                if opts:
-                    row["colour_options"] = [f["name"] for f in opts]
+            try:
+                raw_opts = ctx.finish_options(prod) if ctx.active else ctx.catalogue_finishes(prod)
+                opts = _all_included(raw_opts)
+            except Exception:
+                opts = []
+            row["finish_options"] = opts
+            if opts:
+                row["colour_options"] = [f["name"] for f in opts]
             continue
 
         confirmed = ctx.confirmed_colour(prod)
