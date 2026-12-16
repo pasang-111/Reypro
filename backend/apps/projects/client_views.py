@@ -13,6 +13,15 @@ from rest_framework import serializers
 from apps.accounts.models import UserProfile, Role
 from apps.accounts.permissions import IsSiteSupervisor
 from apps.brands.models import CompanyBrand
+from apps.projects.serializers import (
+    ReyproProjectListSerializer,
+    ClientReyproProjectDetailSerializer,
+    ApprovalStageSerializer,
+    CatalogProductSerializer,
+    CatalogProductListSerializer,
+    SelectionCategorySerializer,
+    SelectionCategoryItemSerializer,
+)
 
 User = get_user_model()
 
