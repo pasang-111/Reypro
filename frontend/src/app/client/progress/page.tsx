@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { PackageBadge } from "@/components/shared/PackageBadges";
 import { apiFetch, cn } from "@/lib/api";
+import { PhaseItems } from "@/components/client/SelectionGroups";
 
 type SubPhase = {
   id: number;
@@ -68,6 +69,7 @@ export default function MyProgressPage() {
   const [error, setError] = useState("");
   const [packageCode, setPackageCode] = useState<string | null>(null);
   const [packageName, setPackageName] = useState<string | null>(null);
+  const [projectId, setProjectId] = useState<number | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
 
   useEffect(() => {
@@ -83,6 +85,7 @@ export default function MyProgressPage() {
         setPackageCode(proj.inclusion_package || proj.package_code || null);
         setPackageName(proj.package_name || null);
         const pid = proj.id;
+        setProjectId(pid);
         const d = await apiFetch<any>(`/api/office/projects/${pid}/workflow/`);
         if (!d.has_workflow) {
           setMessage(d.message || "Your build journey is being prepared by the office.");
@@ -215,6 +218,10 @@ export default function MyProgressPage() {
 
                   {expanded && (
                     <div className="border-t border-stone-100 bg-[#FAF8F4]/80 px-4 py-4">
+                      {projectId && ph.kind === "selection" && !locked && (
+                        <PhaseItems projectId={projectId}
+                          phase={ph.key === "harvey_norman" || ph.route_slug === "internal" ? "internal" : "sof"} />
+                      )}
                       {locked ? (
                         <p className="text-sm text-stone-500">Unlocks after the previous step is complete.</p>
                       ) : (
