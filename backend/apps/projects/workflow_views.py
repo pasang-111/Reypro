@@ -184,6 +184,10 @@ class ProjectWorkflowView(APIView):
             project = ReyproProject.objects.get(pk=pk)
         except ReyproProject.DoesNotExist:
             return Response({"detail": "Not found"}, status=404)
+        from apps.accounts.permissions import can_access_project
+
+        if not can_access_project(request.user, project):
+            return Response({"detail": "Not found"}, status=404)
         progress = compute_progress(project)
         try:
             wf = project.workflow
