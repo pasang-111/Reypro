@@ -5,8 +5,8 @@
  * Phase tabs → Top category → Subcategory → Products (multi-image) → Cart → Submit
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiFetch, formatMoney, cn, mediaUrl } from "@/lib/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { apiFetch, formatMoney, cn, mediaUrl, swrFetch, peekCache } from "@/lib/api";
 import {
   PHASE_LABELS,
   PHASE_ORDER,
@@ -192,41 +192,48 @@ export function SelectionStudio({
 
   // Load projects
   useEffect(() => {
-    apiFetch<ProjectSummary[] | { results: ProjectSummary[] }>("/api/supervisor/projects/")
-      .then((data) => {
-        const list = Array.isArray(data) ? data : data.results || [];
-        setProjects(list);
-        if (!projectId && list.length) setProjectId(list[0].id);
-      })
-      .catch(() => setProjects([]));
+    swrFetch<ProjectSummary[] | { results: ProjectSummary[] }>("/api/supervisor/projects/", (data) => {
+      const list = Array.isArray(data) ? data : data.results || [];
+      setProjects(list);
+      setProjectId((cur) => cur ?? (list.length ? list[0].id : cur));
+    }).catch(() => setProjects([]));
   }, []);
 
+  const reqId = useRef(0);
   const loadCatalog = useCallback(async () => {
-    setLoading(true);
+    const id = ++reqId.current; // ignore responses from a project/phase we already left
     setActiveTopId(null);
     setActiveSubId(null);
+    const catPath = `/api/supervisor/selection-categories/?phase=${phase}&include_inactive=1${
+      projectId ? `&project=${projectId}` : ""
+    }`;
+    const prodPath = `/api/supervisor/catalog-products/?phase=${phase}${projectId ? `&project=${projectId}` : ""}`;
+    // Revisit = instant paint from the remembered copy; skeleton only on a true first load.
+    const hadCache = peekCache(catPath) !== undefined && peekCache(prodPath) !== undefined;
+    if (!hadCache) setLoading(true);
     try {
-      const [catRes, prodRes] = await Promise.all([
-        apiFetch<SelectionCategory[] | { results: SelectionCategory[] }>(
-          `/api/supervisor/selection-categories/?phase=${phase}&include_inactive=1${
-            projectId ? `&project=${projectId}` : ""
-          }`
-        ),
-        apiFetch<CatalogProduct[] | { results: CatalogProduct[] }>(
-          `/api/supervisor/catalog-products/?phase=${phase}${projectId ? `&project=${projectId}` : ""}`
-        ),
+      await Promise.all([
+        swrFetch<SelectionCategory[] | { results: SelectionCategory[] }>(catPath, (catRes) => {
+          if (id !== reqId.current) return;
+          const catList = Array.isArray(catRes) ? catRes : catRes.results || [];
+          setCategories(catList.filter((c) => c.is_active !== false));
+          setInactiveCats(catList.filter((c) => c.is_active === false));
+        }),
+        swrFetch<CatalogProduct[] | { results: CatalogProduct[] }>(prodPath, (prodRes) => {
+          if (id !== reqId.current) return;
+          const prodList = Array.isArray(prodRes) ? prodRes : prodRes.results || [];
+          setProducts(prodList.filter((p) => p.is_active !== false));
+          setLoading(false);
+        }),
       ]);
-      const catList = Array.isArray(catRes) ? catRes : catRes.results || [];
-      const prodList = Array.isArray(prodRes) ? prodRes : prodRes.results || [];
-      setCategories(catList.filter((c) => c.is_active !== false));
-      setInactiveCats(catList.filter((c) => c.is_active === false));
-      setProducts(prodList.filter((p) => p.is_active !== false));
     } catch {
-      setCategories([]);
-      setInactiveCats([]);
-      setProducts([]);
+      if (id === reqId.current && !hadCache) {
+        setCategories([]);
+        setInactiveCats([]);
+        setProducts([]);
+      }
     } finally {
-      setLoading(false);
+      if (id === reqId.current) setLoading(false);
     }
   }, [phase, projectId]);
 
