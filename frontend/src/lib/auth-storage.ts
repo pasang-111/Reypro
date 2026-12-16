@@ -133,3 +133,19 @@ export function authHeader(role?: AuthRole): HeadersInit {
 export function hasSession(role?: AuthRole): boolean {
   return !!getAccessToken(role);
 }
+
+/** Must match REFRESH_TOKEN_LIFETIME in the backend settings. */
+export const SESSION_SECONDS = 4 * 60 * 60;
+
+/** True while this slot holds a login made less than 4 hours ago. */
+export function hasLiveSession(role?: AuthRole): boolean {
+  const token = getRefreshToken(role);
+  if (!token || !getAccessToken(role)) return false;
+  try {
+    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const { exp, iat } = JSON.parse(atob(part.padEnd(Math.ceil(part.length / 4) * 4, "=")));
+    return exp * 1000 > Date.now() && exp - iat <= SESSION_SECONDS + 60;
+  } catch {
+    return false;
+  }
+}
