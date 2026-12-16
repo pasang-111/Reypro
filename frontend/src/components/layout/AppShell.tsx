@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ReactNode, useEffect, useState } from "react";
-import { cn, apiFetch } from "@/lib/api";
+import { cn, apiFetch, apiFetchCached } from "@/lib/api";
 import { clearAccessToken } from "@/lib/auth-storage";
 import type { Brand, UserMe } from "@/lib/types";
 import { normalizeRole, isStaff, homeFor, type Role } from "@/lib/roles";
@@ -64,7 +64,7 @@ export function AppShell({
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   useEffect(() => {
-    apiFetch<UserMe>("/api/auth/me/")
+    apiFetchCached<UserMe>("/api/auth/me/", { ttlMs: 5 * 60_000 })
       .then((u) => {
         setUser(u);
         const b = u.brands || u.profile?.brands || [];
