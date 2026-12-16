@@ -9,7 +9,7 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.tokens import RefreshToken
+from apps.accounts.session import SessionRefreshToken
 
 from apps.accounts.models import UserProfile, Role
 
@@ -83,7 +83,7 @@ class SetupOwnerView(APIView):
                 defaults={"role": Role.ADMIN, "is_client": False, "is_reypro": True},
             )
 
-        refresh = RefreshToken.for_user(user)
+        refresh = SessionRefreshToken.for_user(user)
         return Response({
             "detail": "Owner account created. Setup is now permanently disabled.",
             "user": {
