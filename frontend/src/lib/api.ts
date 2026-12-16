@@ -127,7 +127,10 @@ const inflight = new Map<string, Promise<any>>();
 
 export async function apiFetch<T = any>(path: string, options: ApiOptions = {}): Promise<T> {
   const method = (options.method || "GET").toUpperCase();
-  if (method !== "GET" || options.body || options.signal) return apiFetchRaw<T>(path, options);
+  if (method !== "GET" || options.body || options.signal) {
+    inflight.clear(); // a GET started before this write must not be reused after it
+    return apiFetchRaw<T>(path, options).finally(() => inflight.clear());
+  }
   const role: AuthRole = options.role ?? roleForPath();
   const key = `${role}:${getAccessToken(role) || ""}:${path}`;
   const hit = inflight.get(key);
@@ -186,7 +189,7 @@ export function peekCache<T = any>(path: string, role?: AuthRole): T | undefined
   return undefined;
 }
 
-function storeCache(path: string, role: AuthRole, data: any) {
+export function storeCache(path: string, role: AuthRole, data: any) {
   const k = swrKey(path, role);
   swrMem.set(k, data);
   try {
