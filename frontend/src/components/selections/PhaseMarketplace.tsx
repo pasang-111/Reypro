@@ -69,9 +69,13 @@ function photoFor(p: MarketProduct, colour?: string): string {
   const key = (colour || "").trim().toLowerCase();
   if (!key) return p.imageUrl || "";
   const fin = p.finishOptions?.find((f) => f.name.toLowerCase() === key);
-  const imgs = (p.images || []) as { url: string; colour_label?: string }[];
-  const hit = imgs.find((i) => (i.colour_label || "").toLowerCase() === key);
-  return fin?.image_url || hit?.url || p.imageUrl || "";
+  const imgs = (p.images || []) as { url: string; colour_label?: string; colour_finish?: number | null }[];
+  const label = (i: { colour_label?: string }) => (i.colour_label || "").trim().toLowerCase();
+  // finish photo from the API, then photo linked to that finish, then exact label, then "Oak" ~ "Natural Oak"
+  const linked = fin?.id ? imgs.find((i) => i.colour_finish === fin.id) : undefined;
+  const exact = imgs.find((i) => label(i) === key);
+  const fuzzy = imgs.find((i) => label(i) && (label(i).includes(key) || key.includes(label(i))));
+  return fin?.image_url || linked?.url || exact?.url || fuzzy?.url || p.imageUrl || "";
 }
 
 function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
@@ -105,6 +109,7 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
       return {
         url,
         colour_label: im?.colour_label || "",
+        colour_finish: im?.colour_finish ?? null,
         is_primary: !!im?.is_primary || i === 0,
         sort_order: im?.sort_order ?? i,
       };
@@ -124,6 +129,7 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
         colour_state: f.colour_state ?? null,
         variant_id: f.variant_id ?? null,
         image_url: f.image_url ? mediaUrl(f.image_url) : "",
+        image_urls: Array.isArray(f.image_urls) ? f.image_urls.map((u: string) => mediaUrl(u)).filter(Boolean) : undefined,
       }))
     : undefined;
   const finishNames = finishOpts?.map((f: any) => f.name) || colours;
