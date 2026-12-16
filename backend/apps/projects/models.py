@@ -847,7 +847,9 @@ class CatalogProduct(models.Model):
 
     @property
     def display_image_url(self) -> str:
-        first = self.gallery_images.order_by("sort_order", "id").first()
+        # Python-side min() so prefetch_related("gallery_images") avoids a query per product
+        imgs = list(self.gallery_images.all())
+        first = min(imgs, key=lambda im: (im.sort_order, im.id)) if imgs else None
         if first:
             return first.display_url
         if self.image:
