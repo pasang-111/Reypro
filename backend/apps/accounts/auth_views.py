@@ -2,7 +2,9 @@
 Auth endpoints with email notifications + password reset.
 """
 from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.tokens import default_token_generator
+from django.core.exceptions import ValidationError
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.conf import settings
@@ -10,7 +12,7 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.tokens import RefreshToken
+from apps.accounts.session import SessionRefreshToken, EmailRateThrottle
 
 from apps.core.email_utils import (
     notify_user_registered,
@@ -32,7 +34,7 @@ def _client_ip(request):
 
 
 def _tokens_for(user):
-    refresh = RefreshToken.for_user(user)
+    refresh = SessionRefreshToken.for_user(user)
     return {
         "access": str(refresh.access_token),
         "refresh": str(refresh),
@@ -74,6 +76,10 @@ class RegisterView(APIView):
             return Response({"detail": "Email and password are required."}, status=400)
         if len(password) < 8:
             return Response({"detail": "Password must be at least 8 characters."}, status=400)
+        try:
+            validate_password(password, User(email=email, first_name=first_name, last_name=last_name))
+        except ValidationError as e:
+            return Response({"detail": " ".join(e.messages)}, status=400)
         if User.objects.filter(email__iexact=email).exists():
             return Response({"detail": "An account with this email already exists."}, status=400)
 
@@ -118,6 +124,7 @@ class RegisterView(APIView):
 
 class LoginView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [EmailRateThrottle]
 
     def post(self, request):
         email = (request.data.get("email") or request.data.get("username") or "").strip().lower()
@@ -166,6 +173,7 @@ class MeView(APIView):
 class PasswordResetRequestView(APIView):
     """POST {email} → sends reset link email."""
     permission_classes = [AllowAny]
+    throttle_classes = [EmailRateThrottle]
 
     def post(self, request):
         email = (request.data.get("email") or "").strip().lower()
@@ -216,6 +224,10 @@ class PasswordResetConfirmView(APIView):
         if not default_token_generator.check_token(user, token):
             return Response({"detail": "Reset link is invalid or has expired."}, status=400)
 
+        try:
+            validate_password(new_password, user)
+        except ValidationError as e:
+            return Response({"detail": " ".join(e.messages)}, status=400)
         user.set_password(new_password)
         user.save(update_fields=["password"])
         notify_password_changed(user)
@@ -226,3 +238,4 @@ class PasswordResetConfirmView(APIView):
             ip_address=_client_ip(request),
         )
         return Response({"detail": "Password has been reset successfully. You can now log in."})
+````
