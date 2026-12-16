@@ -174,7 +174,16 @@ export function ProductCard({
   selected?: boolean;
   loading?: boolean;
 }) {
-  const gallery = useMemo(() => normalizeImages(product), [product]);
+  // Stable deps: the parent spreads a new product object on every render.
+  const gallery = useMemo(() => {
+    const list = normalizeImages(product);
+    // A finish's own photo goes first for that colour.
+    const own = (product.finishOptions || [])
+      .filter((f) => f.image_url)
+      .map((f) => ({ url: mediaUrl(f.image_url), colour_label: f.name, is_primary: false }));
+    return [...list, ...own.filter((o) => !list.some((g) => g.url === o.url && colourKey(g.colour_label || "") === colourKey(o.colour_label)))];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [product.images, product.finishOptions, product.imageUrl]);
   const finishOptions = product.finishOptions || [];
   const finishes = finishOptions.length
     ? finishOptions.map((f) => f.name)
@@ -270,7 +279,10 @@ export function ProductCard({
           : "border-2 border-[var(--rc-border)] shadow-[0_3px_0_0_#e2e8f0] hover:border-emerald-500/50 hover:shadow-[0_4px_0_0_#cbd5e1] hover:-translate-y-1",
         disabled && "opacity-70 grayscale-[30%]"
       )}
-      onMouseEnter={() => setHovered(true)}
+      onMouseEnter={() => {
+        setHovered(true);
+        gallery.forEach((g) => { new Image().src = g.url; }); // preload so colour clicks swap instantly
+      }}
       onMouseLeave={() => setHovered(false)}
     >
       {/* Image area */}
@@ -279,6 +291,8 @@ export function ProductCard({
           // eslint-disable-next-line @next/next/no-img-element
           <img
             key={currentImage}
+            loading="lazy"
+            decoding="async"
             src={currentImage}
             alt={
               activeColour
