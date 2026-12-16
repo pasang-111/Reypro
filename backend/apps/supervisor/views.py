@@ -2030,7 +2030,7 @@ class CatalogProductViewSet(viewsets.ModelViewSet):
                 # Exact catalogue colours/finishes + live package prices (constant queries)
                 from apps.projects.pricing_bulk import annotate_catalog_rows
 
-                annotate_catalog_rows(proj, products, data)
+                annotate_catalog_rows(proj, products, data, phase=request.query_params.get("phase"))
         return Response(data)
 
     def get_queryset(self):
@@ -2208,7 +2208,7 @@ class ProjectSelectionBulkView(APIView):
 
                     # Re-price on the server from the price matrix; never trust client unit_price.
                     # Colour/finish must be a real catalogue finish for this product.
-                    if catalog_id and price_ctx is not None and price_ctx.active:
+                    if catalog_id and price_ctx is not None and price_ctx.active:  # contract needed for Internal pricing
                         from apps.projects.models import CatalogProduct as _CP, CatalogProductVariant, ColourFinish
                         from apps.projects.pricing import apply_resolved_price, phase_pricing_mode
 
@@ -2226,15 +2226,23 @@ class ProjectSelectionBulkView(APIView):
                                 raise ValueError(
                                     f"Colour '{line.get('colour')}' is not a catalogue finish for this product."
                                 )
-                        resolved = price_ctx.resolve(pid, variant=variant_obj, colour=colour_obj)
-                        if resolved.get("state") == "unavailable":
-                            raise ValueError(resolved.get("message") or "Not part of this project's package.")
+                        force_zero = phase_pricing_mode(project, phase) != "package_priced"
+                        if force_zero:
+                            # SOF / non-priced phase: every product, colour and finish is INCLUDED.
+                            resolved = {
+                                "state": "included", "unit_price_inc_gst": 0.0, "ex_gst": 0.0, "gst": 0.0,
+                                "source": "phase_included", "rule_id": None,
+                                "contract_version": price_ctx.contract.version,
+                            }
+                        else:
+                            resolved = price_ctx.resolve(pid, variant=variant_obj, colour=colour_obj)
+                            if resolved.get("state") == "unavailable":
+                                raise ValueError(resolved.get("message") or "Not part of this project's package.")
                         if colour_obj is not None:
                             item.colour_finish = colour_obj
                             item.colour = colour_obj.name
                         if variant_obj is not None:
                             item.catalog_variant = variant_obj
-                        force_zero = phase_pricing_mode(project, phase) != "package_priced"
                         apply_resolved_price(
                             item, resolved, package_code=price_ctx.package_code or "", force_zero=force_zero
                         )
