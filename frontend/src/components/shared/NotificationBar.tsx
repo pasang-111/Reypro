@@ -23,6 +23,8 @@ function resolveLink(n: N, apiPath: string): string {
   return "/admin/approvals";
 }
 
+const notifCache: Record<string, { items: any[]; unread: number; t: number }> = {};
+
 export function NotificationBar({
   apiPath = "/api/supervisor/notifications/",
   variant = "dark",
@@ -32,26 +34,33 @@ export function NotificationBar({
   variant?: "dark" | "light";
 }) {
   const [open, setOpen] = useState(false);
-  const [items, setItems] = useState<N[]>([]);
-  const [unread, setUnread] = useState(0);
+  // Module-level cache: the shell remounts on every navigation, so start from the last
+  // known list instead of an empty bell + a fresh request on every click.
+  const cached = notifCache[apiPath];
+  const [items, setItems] = useState<N[]>(cached?.items ?? []);
+  const [unread, setUnread] = useState(cached?.unread ?? 0);
 
   const load = useCallback(async () => {
     try {
       const data = await apiFetch<{ unread: number; results: N[] }>(apiPath);
-      setItems(data.results || []);
-      setUnread(data.unread || 0);
+      const next = { items: data.results || [], unread: data.unread || 0, t: Date.now() };
+      notifCache[apiPath] = next;
+      setItems(next.items);
+      setUnread(next.unread);
     } catch {
-      /* endpoint may not be reachable — stay quiet */
-      setItems([]);
-      setUnread(0);
+      /* endpoint may not be reachable — keep showing what we had */
     }
   }, [apiPath]);
 
   useEffect(() => {
-    load();
-    const t = setInterval(load, 25000);
+    const c = notifCache[apiPath];
+    if (!c || Date.now() - c.t > 30_000) load(); // fresh enough? skip the request
+    // poll every 60s, and only while the tab is visible
+    const t = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) load();
+    }, 60_000);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, apiPath]);
 
   async function markAll() {
     try {
