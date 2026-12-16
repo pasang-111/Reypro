@@ -73,6 +73,8 @@ export interface ProductImage {
   id?: number;
   url: string;
   colour_label?: string;
+  /** id of the real ColourFinish this photo shows (preferred over colour_label) */
+  colour_finish?: number | null;
   is_primary?: boolean;
   sort_order?: number;
 }
