@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 
-from apps.accounts.permissions import IsSiteSupervisor, CanAccessProject, IsSuperAdmin
+from apps.accounts.permissions import IsSiteSupervisor, CanAccessProject, HasProjectScope, IsSuperAdmin
 from apps.accounts.models import UserProfile, Role
 from apps.brands.models import CompanyBrand
 from apps.brands.serializers import CompanyBrandSerializer
@@ -230,6 +230,9 @@ class SupervisorProjectViewSet(viewsets.ModelViewSet):
         DELETE /projects/{id}/            -> permanently deletes the project
         DELETE /projects/{id}/?soft=true  -> only deactivates it (keeps history)
         """
+        profile = getattr(request.user, "profile", None)
+        if not (request.user.is_superuser or (profile and profile.role in ("admin", "office"))):
+            return Response({"detail": "Only admin/office can delete projects."}, status=403)
         instance = self.get_object()
         soft = request.query_params.get("soft") in ("1", "true", "True")
         pid, title = instance.id, instance.title
@@ -385,7 +388,8 @@ class StaffUserSerializer(drf_serializers.ModelSerializer):
     def create(self, validated_data):
         profile_data = validated_data.pop("profile", {})
         brands = profile_data.pop("brands", [])
-        password = validated_data.pop("password", None) or "ChangeMe123!"
+        # Blank = no usable password; the person sets one with "Forgot password"
+        password = validated_data.pop("password", None) or None
         email = validated_data["email"]
         role = profile_data.get("role") or Role.SUPERVISOR
         if role not in {r.value for r in STAFF_ROLES}:
@@ -449,6 +453,17 @@ class StaffUserViewSet(viewsets.ModelViewSet):
     serializer_class = StaffUserSerializer
     search_fields = ["email", "first_name", "last_name"]
     ordering = ["email"]
+
+    def get_permissions(self):
+        # Staff may list colleagues; only admins may create or change accounts
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            return [IsAuthenticated(), IsSiteSupervisor()]
+        return [IsAuthenticated(), IsSuperAdmin()]
+
+    def check_object_permissions(self, request, obj):
+        super().check_object_permissions(request, obj)
+        if obj.is_superuser and request.method not in ("GET", "HEAD", "OPTIONS") and not request.user.is_superuser:
+            self.permission_denied(request, message="Only a superuser can change a superuser.")
 
     def get_queryset(self):
         qs = (
@@ -990,7 +1005,7 @@ class StageReviewView(APIView):
 
 class VariationCreateView(APIView):
     """POST /api/supervisor/projects/{id}/variations/"""
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def post(self, request, pk):
         try:
@@ -1024,7 +1039,7 @@ class VariationCreateView(APIView):
 
 class SiteLogCreateView(APIView):
     """POST /api/supervisor/projects/{id}/site-logs/"""
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def post(self, request, pk):
         try:
@@ -1053,7 +1068,7 @@ class SiteLogCreateView(APIView):
 
 
 class ProjectAuditTrailView(APIView):
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def get(self, request, pk):
         logs = AuditLog.objects.filter(project_id=pk).select_related("actor")[:200]
@@ -1062,7 +1077,7 @@ class ProjectAuditTrailView(APIView):
 
 class MasterSpecPDFView(APIView):
     """GET /api/supervisor/projects/{id}/master-spec-pdf/ — full branded selection PDF (reportlab)."""
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def get(self, request, pk):
         from django.http import HttpResponse
@@ -1118,7 +1133,7 @@ class ProjectSelectionPDFView(APIView):
          ?phase=sof|internal|windows  &mode=by_phase|consolidated  &attach=1  &status=approved
     POST /api/supervisor/projects/{id}/selections-pdf/  — generate and attach to documents
     """
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def _project(self, pk):
         try:
@@ -1206,7 +1221,7 @@ class ProjectSelectionPDFView(APIView):
 
 class SitSelectionsPDFView(APIView):
     """GET /api/supervisor/projects/{id}/sit-selections-pdf/ — consolidated SIT PDF + attach."""
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def get(self, request, pk):
         from django.http import HttpResponse
@@ -1247,7 +1262,7 @@ class ProjectDocumentView(APIView):
     POST /api/supervisor/projects/{id}/documents/  — upload (multipart or URL)
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasProjectScope]
 
     def get_project(self, pk, request):
         try:
@@ -1389,7 +1404,7 @@ class ProjectDocumentDetailView(APIView):
     DELETE /api/supervisor/projects/{project_id}/documents/{doc_id}/
     """
 
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def _get(self, pk, doc_id):
         try:
@@ -1449,7 +1464,7 @@ class ProjectDocumentFileView(APIView):
     Works for staff *and* the owning client (client only sees client-visible docs).
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasProjectScope]
 
     def get(self, request, pk, doc_id):
         import mimetypes
@@ -1632,7 +1647,7 @@ class ProjectSelectionListCreateView(APIView):
     POST /api/supervisor/projects/{id}/selections/  (multipart: image + fields)
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasProjectScope]
 
     def _project(self, pk, request):
         try:
@@ -1824,7 +1839,7 @@ class ProjectSelectionListCreateView(APIView):
 class ProjectSelectionDetailView(APIView):
     """PATCH/DELETE /api/supervisor/projects/{project_id}/selections/{item_id}/"""
 
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def patch(self, request, pk, item_id):
         try:
@@ -1882,7 +1897,7 @@ class SelectionImageListCreateView(APIView):
          OR multiple files under key "images" with optional colour_labels[] 
     """
 
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def get(self, request, pk, item_id):
         qs = SelectionImage.objects.filter(selection_id=item_id, selection__project_id=pk)
@@ -1953,7 +1968,7 @@ class SelectionImageListCreateView(APIView):
 class SelectionImageDetailView(APIView):
     """PATCH/DELETE a single colour image."""
 
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def patch(self, request, pk, item_id, image_id):
         try:
@@ -2092,7 +2107,7 @@ class CatalogProductViewSet(viewsets.ModelViewSet):
 
 class ProjectSelectionBulkView(APIView):
     """POST /api/supervisor/projects/{pk}/selections/bulk/ — submit cart lines from Selection Studio."""
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def _resolve_selection_category(self, line, project):
         """Resolve SelectionCategory from explicit id, phase, or category key."""
@@ -2267,7 +2282,7 @@ class StageUpdateListCreateView(APIView):
     POST /api/supervisor/projects/{pk}/stages/{stage_key}/updates/
     Staff can list and create multiple client-visible (or internal) notes per process.
     """
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def get_project(self, pk):
         try:
@@ -2330,7 +2345,7 @@ class StageUpdateDetailView(APIView):
     DELETE same path
     Toggle visibility, edit body/title, or delete.
     """
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def get_object(self, pk, stage_key, update_id):
         try:
@@ -2372,7 +2387,7 @@ class StageUpdateDetailView(APIView):
 
 class ProjectSelectionSummaryView(APIView):
     """GET /api/supervisor/projects/{pk}/selection-summary/"""
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    permission_classes = [IsAuthenticated, IsSiteSupervisor, HasProjectScope]
 
     def get(self, request, pk):
         try:
