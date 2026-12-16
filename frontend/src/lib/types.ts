@@ -93,7 +93,8 @@ export interface CatalogProduct {
   product_code?: string;
   sku?: string;
   colour_options?: string[] | string;
-  finish_options?: string;
+  /** Live catalogue finishes (objects) from the API; legacy comma-string still tolerated */
+  finish_options?: any;
   unit_price?: number | null;
   unit?: string;
   /** Primary / legacy single image */
@@ -135,6 +136,11 @@ export interface CartLine {
   category_label?: string;
   selection_category?: number | null;
   subcategory?: number | null;
+  /** Exact catalogue finish / variant chosen (server re-prices from these) */
+  colour_finish_id?: number | null;
+  variant_id?: number | null;
+  price_state?: string;
+  colour_lump_sum?: number | null;
 }
 
 export interface SelectionItem {
