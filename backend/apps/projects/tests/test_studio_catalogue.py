@@ -26,7 +26,8 @@ class StudioCatalogueTests(TestCase):
         UserProfile.objects.update_or_create(user=sup, defaults={"role": Role.SUPERVISOR})
         client_u = User.objects.create_user(username="c@s.test", email="c@s.test", password="x" * 12)
         UserProfile.objects.update_or_create(user=client_u, defaults={"role": Role.CLIENT, "is_client": True})
-        self.project = ReyproProject.objects.create(brand=self.brand, client=client_u, title="Lot", inclusion_package="")
+        self.project = ReyproProject.objects.create(brand=self.brand, client=client_u, title="Lot", inclusion_package="",
+                                                    site_supervisor=sup)
         self.pkg = InclusionPackage.objects.create(code="luxury", name="Luxury")
         ProjectContract.objects.create(project=self.project, inclusion_package=self.pkg, status="active", version=1)
         self.cat = SelectionCategory.objects.create(brand=self.brand, key="tap", label="Tapware", phase="internal")
@@ -48,7 +49,7 @@ class StudioCatalogueTests(TestCase):
                     self._row("variant", v.id, "upgrade", "120")
             self.products.append(p)
         self.api = APIClient()
-        self.api.force_authenticate(sup)
+        self.api.force_authenticate(User.objects.get(pk=sup.pk))
 
     def _row(self, t, i, state, price=None):
         PackageAvailability.objects.update_or_create(
