@@ -167,6 +167,8 @@ function photoForColour(p: CatalogProduct, colour?: string): string {
   const main = mediaUrl((p as any).display_image_url || (p as any).image_url);
   const imgs = Array.isArray((p as any).images) ? ((p as any).images as any[]) : [];
   const key = (colour || "").trim().toLowerCase();
+  const own = finishOptionsFor(p as any).find((o) => (o.name || "").toLowerCase() === key)?.image_url;
+  if (own) return mediaUrl(own);
   if (!key || !imgs.length) return main;
   const norm = (im: any) => ({
     url: mediaUrl(typeof im === "string" ? im : im?.url || im?.display_url || im?.image_url || ""),
@@ -897,7 +899,7 @@ export function SelectionPicker({
                     )}
                   >
                     <div className="relative aspect-[4/3] overflow-hidden bg-stone-100">
-                      <ProductImage src={photoForColour(p, previewColour[p.id])} name={p.name} icon={p.category_icon} />
+                      <ProductImage key={photoForColour(p, previewColour[p.id])} src={photoForColour(p, previewColour[p.id])} name={p.name} icon={p.category_icon} />
                       <div className="absolute left-3 top-3">
                         {upgrade ? (
                           <span className="rounded-full bg-[var(--rc-charcoal)]/90 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[var(--rc-gold)] backdrop-blur">
@@ -1095,7 +1097,7 @@ export function SelectionPicker({
                     {lines.map((l) => (
                       <li key={l.key} className="flex items-center gap-3 rounded-2xl border border-[var(--rc-border)] bg-white p-3 shadow-rc-sm">
                         <div className="h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-stone-100">
-                          <ProductImage src={mediaUrl(l.image_url)} name={l.name} />
+                          <ProductImage key={mediaUrl(l.image_url)} src={mediaUrl(l.image_url)} name={l.name} />
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-sm font-semibold text-stone-900">{l.name}</div>
