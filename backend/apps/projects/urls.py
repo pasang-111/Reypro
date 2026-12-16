@@ -16,6 +16,7 @@ from .client_views import (
     ClientSubmitStageView,
     ClientStageDetailView,
     ClientCatalogProductsView,
+    ClientMarketplaceBootstrapView,
     ClientSelectionCategoriesView,
     ClientProjectSelectionsView,
     ClientPhaseAccessView,
@@ -117,4 +118,10 @@ urlpatterns = [
         ClientProjectChecklistView.as_view(),
         name="client-project-checklist",
     ),
+        path(
+        "marketplace-bootstrap/",
+        ClientMarketplaceBootstrapView.as_view(),
+        name="client-marketplace-bootstrap",
+    ),
+    path("catalog-products/", ClientCatalogProductsView.as_view(), name="client-catalog-products"),
 ]
