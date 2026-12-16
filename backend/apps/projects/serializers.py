@@ -635,7 +635,8 @@ class CatalogProductSerializer(serializers.ModelSerializer):
     def get_images(self, obj):
         from apps.projects.models import CatalogProductImage
 
-        qs = CatalogProductImage.objects.filter(product=obj).order_by("sort_order", "id")
+        # .all() honours prefetch_related("gallery_images"); sort in Python (no per-product query)
+        qs = sorted(obj.gallery_images.all(), key=lambda im: (im.sort_order, im.id))
         rows = CatalogProductImageSerializer(qs, many=True, context=self.context).data
         # Fallback: legacy single image_url so older products still show a gallery entry
         if not rows and (obj.image_url or getattr(obj, "image", None)):
