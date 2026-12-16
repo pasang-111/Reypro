@@ -8,6 +8,7 @@ Media files are public product/catalogue images, so we explicitly allow
 cross-origin embedding for /media/ only.
 """
 from django.conf import settings
+from django.middleware.gzip import GZipMiddleware
 
 
 class MediaCrossOriginMiddleware:
@@ -23,3 +24,14 @@ class MediaCrossOriginMiddleware:
             response["Access-Control-Allow-Origin"] = "*"
             response["Cache-Control"] = "public, max-age=86400"
         return response
+
+
+class SmartGZipMiddleware(GZipMiddleware):
+    """GZip API responses (catalogue JSON is large and compresses ~8x) but never
+    re-compress /media/ images or other already-compressed files."""
+
+    def process_response(self, request, response):
+        ctype = (response.get("Content-Type") or "").lower()
+        if request.path.startswith(settings.MEDIA_URL or "/media/") or ctype.startswith(("image/", "video/")):
+            return response
+        return super().process_response(request, response)
