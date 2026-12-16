@@ -270,6 +270,10 @@ class PriceContext:
                     url = getattr(im, "display_url", None) or getattr(im, "image_url", "") or ""
                     if url:
                         return url
+            for im in images:  # "Oak" also finds a photo labelled "Natural Oak"
+                label = (im.colour_label or "").strip().lower()
+                if label and (label in key or key in label) and im.display_url:
+                    return im.display_url
             return ""
 
         def option(cf, name, key, resolved, vid, img):
