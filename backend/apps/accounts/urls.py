@@ -1,5 +1,5 @@
 from django.urls import path
-from rest_framework_simplejwt.views import TokenRefreshView
+from .session import SessionRefreshView
 from .setup_views import SetupOwnerView, SetupStatusView
 from .auth_views import (
     RegisterView,
@@ -16,7 +16,7 @@ urlpatterns = [
     path("login/", LoginView.as_view(), name="auth-login"),
     path("me/", MeView.as_view(), name="auth-me"),
     # POST {refresh} -> {access, refresh}; keeps each portal session alive independently
-    path("refresh/", TokenRefreshView.as_view(), name="auth-refresh"),
+    path("refresh/", SessionRefreshView.as_view(), name="auth-refresh"),
     path("password-reset/", PasswordResetRequestView.as_view(), name="auth-password-reset"),
     path("password-reset/confirm/", PasswordResetConfirmView.as_view(), name="auth-password-reset-confirm"),
 ]
