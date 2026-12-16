@@ -937,25 +937,42 @@ def project_payment_snapshot(project, for_client: bool = False) -> dict:
 
 
 def pricing_coverage_report() -> dict:
+    """Which active products / variants / colours have NO matrix row, per package.
+
+    Constant number of queries (one per target type + one for all availability rows),
+    instead of re-scanning the catalogue once per package.
+    """
+    from collections import defaultdict
     from apps.projects.models import (
         InclusionPackage, PackageAvailability, CatalogProduct, CatalogProductVariant, ColourFinish,
     )
     packages = list(InclusionPackage.objects.filter(is_active=True))
     report = {"packages": [], "gaps": []}
+    if not packages:
+        return report
+
+    existing: dict[int, set] = defaultdict(set)
+    for pkg_id, ttype, tid in PackageAvailability.objects.filter(
+        package__in=packages
+    ).values_list("package_id", "target_type", "target_id"):
+        existing[pkg_id].add((ttype, tid))
+
+    products = list(CatalogProduct.objects.filter(is_active=True).values_list("id", "name"))
+    variants = list(CatalogProductVariant.objects.filter(is_active=True).values_list("id", "product_id"))
+    colours = list(ColourFinish.objects.filter(is_active=True).values_list("id", "name"))
+
     for pkg in packages:
-        existing = set(
-            PackageAvailability.objects.filter(package=pkg).values_list("target_type", "target_id")
-        )
+        have = existing[pkg.id]
         gaps = []
-        for p in CatalogProduct.objects.filter(is_active=True).only("id", "name"):
-            if ("product", p.id) not in existing:
-                gaps.append({"type": "product", "id": p.id, "name": p.name})
-        for v in CatalogProductVariant.objects.filter(is_active=True).only("id", "product_id"):
-            if ("variant", v.id) not in existing:
-                gaps.append({"type": "variant", "id": v.id, "name": f"variant:{v.id}", "product_id": v.product_id})
-        for c in ColourFinish.objects.filter(is_active=True).only("id", "name"):
-            if ("colour", c.id) not in existing:
-                gaps.append({"type": "colour", "id": c.id, "name": c.name})
+        for pid, name in products:
+            if ("product", pid) not in have:
+                gaps.append({"type": "product", "id": pid, "name": name})
+        for vid, product_id in variants:
+            if ("variant", vid) not in have:
+                gaps.append({"type": "variant", "id": vid, "name": f"variant:{vid}", "product_id": product_id})
+        for cid, name in colours:
+            if ("colour", cid) not in have:
+                gaps.append({"type": "colour", "id": cid, "name": name})
         report["packages"].append({"id": pkg.id, "code": pkg.code, "name": pkg.name, "gap_count": len(gaps)})
         report["gaps"].extend([{**g, "package": pkg.code} for g in gaps])
     return report
