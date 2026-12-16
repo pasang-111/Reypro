@@ -210,9 +210,11 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
-    "ACCESS_TOKEN_LIFETIME": timedelta(hours=8),
-    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
-    "ROTATE_REFRESH_TOKENS": True,
+    # Must match SESSION_SECONDS in frontend/src/lib/auth-storage.ts
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
+    "REFRESH_TOKEN_LIFETIME": timedelta(hours=4),
+    "ROTATE_REFRESH_TOKENS": False,
+    "CHECK_REVOKE_TOKEN": True,
 }
 
 # Email — console backend for local; set SMTP in production
