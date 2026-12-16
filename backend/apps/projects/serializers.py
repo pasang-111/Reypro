@@ -580,12 +580,13 @@ class ClientReyproProjectDetailSerializer(ReyproProjectListSerializer):
 class CatalogProductImageSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()
     colour_label = serializers.CharField(required=False, allow_blank=True, default="")
+    colour_finish = serializers.PrimaryKeyRelatedField(read_only=True)
 
     class Meta:
         from apps.projects.models import CatalogProductImage
 
         model = CatalogProductImage
-        fields = ["id", "url", "image_url", "colour_label", "is_primary", "sort_order"]
+        fields = ["id", "url", "image_url", "colour_label", "colour_finish", "is_primary", "sort_order"]
         read_only_fields = ["id", "url"]
 
     def get_url(self, obj):
@@ -701,9 +702,17 @@ class CatalogProductSerializer(serializers.ModelSerializer):
                     kind, payload = parse_image_value(url, prefix="catalog")
                 except ImageInputError as e:
                     raise serializers.ValidationError({"images": [f"Image {i + 1}: {e}"]})
+                raw_finish = row.get("colour_finish")
+                if raw_finish in (None, ""):
+                    raw_finish = row.get("colour_finish_id")
+                try:
+                    finish_id = int(raw_finish) if raw_finish not in (None, "") else None
+                except (TypeError, ValueError):
+                    finish_id = None
                 parsed_rows.append({
                     "kind": kind,
                     "payload": payload,
+                    "colour_finish_id": finish_id,
                     "colour_label": str(row.get("colour_label") or row.get("colour") or "").strip()[:80],
                     "is_primary": bool(row.get("is_primary")) if "is_primary" in row else i == 0,
                     "sort_order": int(row.get("sort_order") or i),
@@ -737,11 +746,25 @@ class CatalogProductSerializer(serializers.ModelSerializer):
             return
         # Replace gallery with the payload list (rows already parsed in to_internal_value).
         # Deleting rows does not delete files, so re-sent existing images keep working.
+        from apps.projects.models import ColourFinish
+
         product.gallery_images.all().delete()
+        finishes = {f.pk: f for f in ColourFinish.objects.filter(is_active=True)}
+        by_name = {}
+        for f in finishes.values():
+            by_name.setdefault((f.name or "").strip().lower(), f)
+            by_name.setdefault((f.slug or "").strip().lower(), f)
         for row in gallery:
+            finish = finishes.get(row.get("colour_finish_id"))
+            label = row["colour_label"]
+            if finish is None and label:  # typed label -> resolve to the real finish when one exists
+                finish = by_name.get(label.strip().lower())
+            if finish is not None and not label:
+                label = finish.name[:80]  # keep the legacy label in step with the real link
             img = CatalogProductImage(
                 product=product,
-                colour_label=row["colour_label"],
+                colour_finish=finish,
+                colour_label=label,
                 is_primary=row["is_primary"],
                 sort_order=row["sort_order"],
             )
@@ -810,7 +833,12 @@ class CatalogProductListSerializer(serializers.ModelSerializer):
         # Colour-tagged photos so the card can swap on colour click (prefetched: no extra queries)
         request = self.context.get("request")
         return [
-            {"url": _abs_media_url(im.display_url, request), "colour_label": im.colour_label or "", "is_primary": im.is_primary}
+            {
+                "url": _abs_media_url(im.display_url, request),
+                "colour_label": im.colour_label or "",
+                "colour_finish": im.colour_finish_id,
+                "is_primary": im.is_primary,
+            }
             for im in sorted(obj.gallery_images.all(), key=lambda im: (im.sort_order, im.id))
             if im.display_url
         ]
