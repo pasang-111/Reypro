@@ -112,6 +112,21 @@ function colourKey(s: string) {
   return (s || "").trim().toLowerCase();
 }
 
+/** Forgiving colour↔photo-label match: "Oak" matches "Natural Oak" and vice versa. */
+function colourMatches(label: string, colour: string) {
+  const a = colourKey(label);
+  const b = colourKey(colour);
+  if (!a || !b) return false;
+  return a === b || a.includes(b) || b.includes(a);
+}
+
+/** Exact label match wins; otherwise fall back to the forgiving match. */
+function findColourIndex(gallery: { colour_label?: string }[], colour: string) {
+  const exact = gallery.findIndex((g) => colourKey(g.colour_label || "") === colourKey(colour) && colourKey(colour));
+  if (exact >= 0) return exact;
+  return gallery.findIndex((g) => colourMatches(g.colour_label || "", colour));
+}
+
 function Stars({ rating = 0 }: { rating?: number }) {
   const full = Math.floor(rating);
   const half = rating - full >= 0.5;
@@ -205,7 +220,7 @@ export function ProductCard({
   useEffect(() => {
     const key = colourKey(activeColour);
     if (key && gallery.length) {
-      const match = gallery.findIndex((g) => colourKey(g.colour_label || "") === key);
+      const match = findColourIndex(gallery, activeColour);
       if (match >= 0) {
         setImgIdx(match);
         return;
@@ -233,7 +248,7 @@ export function ProductCard({
   const colourGallery = useMemo(() => {
     const key = colourKey(activeColour);
     if (!key) return gallery;
-    const matched = gallery.filter((g) => colourKey(g.colour_label || "") === key);
+    const matched = gallery.filter((g) => colourMatches(g.colour_label || "", activeColour));
     return matched.length ? matched : gallery;
   }, [gallery, activeColour]);
 
@@ -242,7 +257,7 @@ export function ProductCard({
     onColourChange?.(product, c);
     // If colour-specific images exist, start at first of that set
     const key = colourKey(c);
-    const match = gallery.findIndex((g) => colourKey(g.colour_label || "") === key);
+    const match = findColourIndex(gallery, c);
     if (match >= 0) setImgIdx(match);
   }
 
@@ -407,9 +422,7 @@ export function ProductCard({
           <div className="mt-2.5 flex flex-wrap gap-1.5">
             {finishes.slice(0, 8).map((f) => {
               const isActive = colourKey(activeColour) === colourKey(f);
-              const hasImage = gallery.some(
-                (g) => colourKey(g.colour_label || "") === colourKey(f)
-              );
+              const hasImage = gallery.some((g) => colourMatches(g.colour_label || "", f));
               return (
                 <button
                   key={f}
