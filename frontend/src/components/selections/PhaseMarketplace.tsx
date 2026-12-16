@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { ProductCard, type ProductCardData } from "@/components/selections/ProductCard";
-import { apiFetch, cn, mediaUrl } from "@/lib/api";
+import { apiFetch, cn, mediaUrl, peekCache, storeCache } from "@/lib/api";
+import { roleForPath } from "@/lib/auth-storage";
+import { CART_EVENT } from "@/components/client/CartButton";
 import {
   SELECTION_PHASE_META,
   phasePricingMode,
@@ -62,6 +64,16 @@ type MarketProduct = ProductCardData & {
   catLabel: string;
 };
 
+/** Photo tagged with this colour, else the main photo. */
+function photoFor(p: MarketProduct, colour?: string): string {
+  const key = (colour || "").trim().toLowerCase();
+  if (!key) return p.imageUrl || "";
+  const fin = p.finishOptions?.find((f) => f.name.toLowerCase() === key);
+  const imgs = (p.images || []) as { url: string; colour_label?: string }[];
+  const hit = imgs.find((i) => (i.colour_label || "").toLowerCase() === key);
+  return fin?.image_url || hit?.url || p.imageUrl || "";
+}
+
 function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
   const colours = Array.isArray(p.colour_options)
     ? p.colour_options
@@ -87,12 +99,12 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
   const rawImages = Array.isArray((p as any).images) ? (p as any).images : [];
   const images = rawImages
     .map((im: any, i: number) => {
-      if (typeof im === "string") return { url: mediaUrl(im), colour_label: colours[i] || "", is_primary: i === 0 };
+      if (typeof im === "string") return { url: mediaUrl(im), colour_label: "", is_primary: i === 0 };
       const url = mediaUrl(im?.url || im?.display_url || im?.image_url || "");
       if (!url) return null;
       return {
         url,
-        colour_label: im?.colour_label || colours[i] || "",
+        colour_label: im?.colour_label || "",
         is_primary: !!im?.is_primary || i === 0,
         sort_order: im?.sort_order ?? i,
       };
@@ -176,12 +188,15 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     window.setTimeout(() => setToast(null), ms);
   }
 
-   const load = useCallback(async () => {
-    setLoading(true);
+   const writes = useRef(0);
+  const load = useCallback(async (silent = false) => {
+    const path = `/api/client/marketplace-bootstrap/?phase=${phase}`;
+    const seq = writes.current;
+    if (!silent) setLoading(true);
     setError(null);
     try {
       // ONE request: project + categories + products + selections + phase_access
-      const boot = await apiFetch<{
+      const apply = (boot: {
         project: ProjectSummary | null;
         categories: SelectionCategory[];
         products: CatalogRow[];
@@ -189,7 +204,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         phase_access: PhaseAccessRow[];
         marketplace_locked?: boolean;
         message?: string | null;
-      }>(`/api/client/marketplace-bootstrap/?phase=${phase}`);
+      }) => {
 
       if (!boot.project) {
         setError(boot.message || "No project found for your account");
@@ -248,6 +263,15 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       setChosen(nextChosen);
       setLooseIds(loose);
       setSelectionMeta(meta);
+      setLoading(false);
+      };
+      // Paint the last known data at once, then refresh in the background.
+      const cached = silent ? undefined : peekCache<any>(path);
+      if (cached) apply(cached);
+      const fresh = await apiFetch<any>(path);
+      if (seq !== writes.current) return; // a newer click is in progress
+      storeCache(path, roleForPath(), fresh);
+      apply(fresh);
     } catch (e) {
       console.error(e);
       setError(e instanceof Error ? e.message : "Failed to load marketplace");
@@ -258,7 +282,15 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
 
   useEffect(() => {
     load();
+    const onCart = (e: Event) => {
+      if ((e as CustomEvent).detail?.source !== "market") load(true); // changed in the bag drawer
+    };
+    window.addEventListener(CART_EVENT, onCart);
+    return () => window.removeEventListener(CART_EVENT, onCart);
   }, [load]);
+
+  const cartChanged = (cart?: unknown) =>
+    window.dispatchEvent(new CustomEvent(CART_EVENT, { detail: { source: "market", cart } }));
 
   /* ---------- hierarchy helpers ---------- */
 
@@ -337,7 +369,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     return null;
   }
 
-  async function choose(p: MarketProduct) {
+  async function choose(p: MarketProduct, picked?: string) {
     if (!projectId) return;
     const accessRow = access.find((a) => a.phase === phase);
     const isLocked = accessRow?.state === "locked" || accessRow?.is_locked;
@@ -367,21 +399,27 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       setLooseIds(new Set(looseIds).add(pid));
     }
 
+    const colour = picked || selectionMeta[pid]?.colour || p.activeColour || "";
+    const fin = p.finishOptions?.find((f) => f.name === colour);
+    const priced = phasePricingMode(phase) !== "none";
+    writes.current++;
     setAdding(pid);
     try {
-      await apiFetch(`/api/client/projects/${projectId}/selections/`, {
+      const res = await apiFetch<any>(`/api/client/projects/${projectId}/cart/add/`, {
         method: "POST",
         body: JSON.stringify({
           catalog_product: p.id,
           name: p.name,
           product_code: p.sku,
-          colour: p.activeColour || "",
+          colour,
+          colour_finish: priced ? fin?.id ?? undefined : undefined,
+          variant: priced ? fin?.variant_id ?? undefined : undefined,
           quantity: 1,
           phase,
           selection_category: p.catId,
           subcategory: p.subId,
           unit_price: p.upgradePrice ?? null,
-          image_url: p.imageUrl || "",
+          image_url: photoFor(p, colour),
           supplier: p.brand || "",
         }),
       });
@@ -389,7 +427,14 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         ? " (replaced your earlier choice)"
         : "";
       notify(`Selected ${p.name}${replaced}`);
-      await load();
+      setSelectionMeta((m) => {
+        const next = { ...m };
+        if (slot && prevChosen[slot]) delete next[prevChosen[slot]];
+        if (res?.added) next[pid] = { selectionId: res.added.id, quantity: 1, colour };
+        return next;
+      });
+      cartChanged(res?.cart);
+      load(true); // background sync: no skeletons
     } catch (e) {
       console.error(e);
       setChosen(prevChosen);
@@ -434,6 +479,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     delete nextMeta[pid];
     setSelectionMeta(nextMeta);
 
+    writes.current++;
     setAdding(pid);
     try {
       await apiFetch(`/api/client/projects/${projectId}/selections/`, {
@@ -446,7 +492,8 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         }),
       });
       notify(`Removed ${p.name}`);
-      await load();
+      cartChanged();
+      load(true);
     } catch (e) {
       console.error(e);
       setChosen(prevChosen);
@@ -479,12 +526,40 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         }),
       });
       notify(`Quantity updated to ${q}`);
+      cartChanged();
     } catch (e) {
       console.error(e);
       setSelectionMeta({ ...selectionMeta, [pid]: meta });
       notify(e instanceof Error ? e.message : "Could not update quantity", 4200);
     } finally {
       setAdding(null);
+    }
+  }
+
+  /** Changing colour on an already selected product saves it straight away. */
+  async function changeColour(p: MarketProduct, colour: string) {
+    const pid = Number(p.id);
+    const cur = selectionMeta[pid];
+    if (!projectId || !cur || cur.approved) return;
+    const fin = p.finishOptions?.find((f) => f.name === colour);
+    const priced = phasePricingMode(phase) !== "none";
+    writes.current++;
+    setSelectionMeta((m) => ({ ...m, [pid]: { ...cur, colour } }));
+    try {
+      await apiFetch(`/api/client/projects/${projectId}/selections/`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          selection_id: cur.selectionId,
+          colour,
+          image_url: photoFor(p, colour),
+          colour_finish: priced ? fin?.id ?? undefined : undefined,
+          variant: priced ? fin?.variant_id ?? undefined : undefined,
+        }),
+      });
+      cartChanged();
+    } catch (e) {
+      setSelectionMeta((m) => ({ ...m, [pid]: cur }));
+      notify(e instanceof Error ? e.message : "Could not change the colour", 4200);
     }
   }
 
@@ -627,7 +702,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
             </div>
             <button
               type="button"
-              onClick={load}
+              onClick={() => load()}
               className="text-xs font-medium text-emerald-800 underline-offset-2 hover:underline"
             >
               Refresh
@@ -642,7 +717,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                   <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-white">
                     {prod.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={prod.imageUrl} alt="" className="h-full w-full object-cover" />
+                      <img src={photoFor(prod, m.colour)} alt="" className="h-full w-full object-cover" />
                     ) : (
                       <div className="flex h-full items-center justify-center text-stone-300">◇</div>
                     )}
@@ -687,7 +762,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-8 text-center text-sm text-amber-900">
           <p className="font-medium">{error}</p>
           {locked && <p className="mt-2 text-xs">{phaseAccess?.reason}</p>}
-          <button type="button" onClick={load} className="mt-4 text-sm underline">
+          <button type="button" onClick={() => load()} className="mt-4 text-sm underline">
             Retry
           </button>
         </div>
@@ -862,6 +937,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                           product={{
                             ...p,
                             quantity: selectionMeta[Number(p.id)]?.quantity || 1,
+                            activeColour: selectionMeta[Number(p.id)]?.colour || p.activeColour,
                             unit: p.unit || "ea",
                           }}
                           selected={
@@ -872,26 +948,11 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                                 : looseIds.has(Number(p.id))
                           }
                           loading={adding === Number(p.id)}
-                          onSelect={() => choose(p)}
+                          onSelect={(_, colour) => choose(p, colour)}
                           onUnselect={() => unselect(p)}
                           onQuantityChange={(prod, q) => changeQty(p, q)}
                           onView={() => setDetailId(Number(p.id))}
-                          onColourChange={(prod, colour) => {
-                            // Reflect live colour on the card data
-                            (prod as any).activeColour = colour;
-                            const fin = (prod.finishOptions || []).find(
-                              (f: any) => (f.name || "").toLowerCase() === (colour || "").toLowerCase()
-                            );
-                            if (fin) {
-                              const st = (fin.effective_state || fin.state || prod.inclusion) as any;
-                              if (st === "included" || st === "upgrade" || st === "unavailable") {
-                                (prod as any).inclusion = st;
-                              }
-                              if (fin.unit_price != null) (prod as any).upgradePrice = Number(fin.unit_price);
-                              if (fin.colour_lump_sum != null) (prod as any).colourUpgrade = Number(fin.colour_lump_sum) || 0;
-                              if (fin.variant_id) (prod as any).variant_id = fin.variant_id;
-                            }
-                          }}
+                          onColourChange={(_, colour) => changeColour(p, colour)}
                         />
                       ))}
                   </div>
@@ -923,6 +984,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                       product={{
                         ...p,
                         quantity: selectionMeta[Number(p.id)]?.quantity || 1,
+                            activeColour: selectionMeta[Number(p.id)]?.colour || p.activeColour,
                         unit: (p as any).unit || "ea",
                       }}
                       selected={
@@ -933,26 +995,11 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                             : looseIds.has(Number(p.id))
                       }
                       loading={adding === Number(p.id)}
-                      onSelect={() => choose(p)}
+                      onSelect={(_, colour) => choose(p, colour)}
                       onUnselect={() => unselect(p)}
                       onQuantityChange={(prod, q) => changeQty(p, q)}
                       onView={() => setDetailId(Number(p.id))}
-                          onColourChange={(prod, colour) => {
-                            // Reflect live colour on the card data
-                            (prod as any).activeColour = colour;
-                            const fin = (prod.finishOptions || []).find(
-                              (f: any) => (f.name || "").toLowerCase() === (colour || "").toLowerCase()
-                            );
-                            if (fin) {
-                              const st = (fin.effective_state || fin.state || prod.inclusion) as any;
-                              if (st === "included" || st === "upgrade" || st === "unavailable") {
-                                (prod as any).inclusion = st;
-                              }
-                              if (fin.unit_price != null) (prod as any).upgradePrice = Number(fin.unit_price);
-                              if (fin.colour_lump_sum != null) (prod as any).colourUpgrade = Number(fin.colour_lump_sum) || 0;
-                              if (fin.variant_id) (prod as any).variant_id = fin.variant_id;
-                            }
-                          }}
+                          onColourChange={(_, colour) => changeColour(p, colour)}
                     />
                   ))}
                 </div>
@@ -977,7 +1024,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
               <div className="relative aspect-[16/10] bg-stone-100">
                 {p.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={p.imageUrl} alt={p.name} className="h-full w-full object-cover" />
+                  <img src={photoFor(p, meta?.colour || p.activeColour)} alt={p.name} className="h-full w-full object-cover" />
                 ) : null}
                 <button
                   type="button"
