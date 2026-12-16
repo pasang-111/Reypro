@@ -5,7 +5,7 @@ import { getAccessToken } from "@/lib/auth-storage";
 import { useBrandTheme } from "@/context/BrandThemeProvider";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { cn } from "@/lib/api";
+import { cn, swrFetch, peekCache } from "@/lib/api";
 import {
   STAGE_ORDER,
   STAGE_LABELS,
@@ -53,58 +53,46 @@ export function SupervisorCommandCenter() {
     contract_value: "",
   });
 
+  // Debounce typing so each keystroke doesn't fire 3 requests + a skeleton flash.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
   const load = useCallback(async () => {
-    setLoading(true);
+    const brandQ = activeBrand && activeBrand !== "all" ? `&brand__slug=${activeBrand}` : "";
+    const stageQ = stageFilter ? `&current_stage=${stageFilter}` : "";
+    const searchQ = debouncedSearch ? `&search=${encodeURIComponent(debouncedSearch)}` : "";
+    const kPath = `/api/supervisor/projects/kpis/?${brandQ.replace(/^&/, "")}`;
+    const pPath = `/api/supervisor/projects/?${brandQ}${stageQ}${searchQ}`.replace("?&", "?");
+    const listOf = (d: any) => (Array.isArray(d) ? d : d?.results || []);
+
+    // Remembered data paints instantly; skeleton only on a true first load.
+    if (peekCache(pPath) === undefined) setLoading(true);
     try {
-      const brandQ = activeBrand && activeBrand !== "all" ? `&brand__slug=${activeBrand}` : "";
-      const stageQ = stageFilter ? `&current_stage=${stageFilter}` : "";
-      const searchQ = search ? `&search=${encodeURIComponent(search)}` : "";
-
-      const [kpiRes, projRes, brandRes] = await Promise.all([
-        fetch(`${API}/api/supervisor/projects/kpis/?${brandQ.replace(/^&/, "")}`, {
-          headers: authHeaders(),
-        }),
-        fetch(
-          `${API}/api/supervisor/projects/?${brandQ}${stageQ}${searchQ}`.replace("?&", "?"),
-          { headers: authHeaders() }
-        ),
-        fetch(`${API}/api/supervisor/brands/`, { headers: authHeaders() }),
+      await Promise.all([
+        swrFetch<KPI>(kPath, (d) => setKpis(d)).catch(() => {}),
+        swrFetch<any>(pPath, (d) => {
+          setProjects(listOf(d));
+          setLoading(false);
+        }).catch(() => {}),
+        // ONE brands request feeds both the theme switcher and the create form (was fetched twice)
+        swrFetch<any>("/api/supervisor/brands/", (d) => {
+          const brands = listOf(d);
+          if (setBrands) setBrands(brands);
+          setBrandOptions(brands);
+          if (brands.length) setForm((f) => (f.brand_id ? f : { ...f, brand_id: String(brands[0].id) }));
+        }).catch(() => {}),
       ]);
-
-      if (kpiRes.ok) setKpis(await kpiRes.json());
-      if (projRes.ok) {
-        const data = await projRes.json();
-        setProjects(Array.isArray(data) ? data : data.results || []);
-      }
-      if (brandRes.ok && setBrands) {
-        const brands = await brandRes.json();
-        setBrands(Array.isArray(brands) ? brands : brands.results || []);
-      }
-    } catch {
-      /* silent */
     } finally {
       setLoading(false);
     }
-  }, [activeBrand, stageFilter, search, setBrands]);
+  }, [activeBrand, stageFilter, debouncedSearch, setBrands]);
 
   useEffect(() => {
     load();
   }, [load]);
-
-  // Load brands for the create form
-  useEffect(() => {
-    fetch(`${API}/api/supervisor/brands/`, { headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((d) => {
-        const list = Array.isArray(d) ? d : d.results || [];
-        setBrandOptions(list);
-        if (list.length && !form.brand_id) {
-          setForm((f) => ({ ...f, brand_id: String(list[0].id) }));
-        }
-      })
-      .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   async function createClientProject() {
     setCreateError(null);
