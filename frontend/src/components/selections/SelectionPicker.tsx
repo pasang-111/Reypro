@@ -167,15 +167,18 @@ function photoForColour(p: CatalogProduct, colour?: string): string {
   const main = mediaUrl((p as any).display_image_url || (p as any).image_url);
   const imgs = Array.isArray((p as any).images) ? ((p as any).images as any[]) : [];
   const key = (colour || "").trim().toLowerCase();
-  const own = finishOptionsFor(p as any).find((o) => (o.name || "").toLowerCase() === key)?.image_url;
+  const fin = finishOptionsFor(p as any).find((o) => (o.name || "").toLowerCase() === key);
+  const own = fin?.image_url;
   if (own) return mediaUrl(own);
   if (!key || !imgs.length) return main;
   const norm = (im: any) => ({
     url: mediaUrl(typeof im === "string" ? im : im?.url || im?.display_url || im?.image_url || ""),
     label: String(typeof im === "string" ? "" : im?.colour_label || "").trim().toLowerCase(),
+    finish: typeof im === "string" ? null : im?.colour_finish ?? null,
   });
   const list = imgs.map(norm).filter((x) => x.url);
   const hit =
+    (fin?.id ? list.find((x) => x.finish === fin.id) : undefined) ||
     list.find((x) => x.label && x.label === key) ||
     list.find((x) => x.label && (x.label.includes(key) || key.includes(x.label)));
   return hit ? hit.url : main;
