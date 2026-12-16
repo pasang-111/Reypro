@@ -488,8 +488,9 @@ class SelectionCategoryItem(models.Model):
 
     @property
     def display_image_url(self) -> str:
-        """First gallery image, then legacy single image."""
-        first = self.images.order_by("sort_order", "id").first()
+        """Own photo, else the chosen photo URL, else the catalogue photo for this colour."""
+        own = list(self.images.all())  # honours prefetch_related
+        first = min(own, key=lambda im: (im.sort_order, im.id)) if own else None
         if first:
             return first.display_url
         if self.image:
@@ -497,7 +498,15 @@ class SelectionCategoryItem(models.Model):
                 return self.image.url
             except Exception:
                 pass
-        return self.image_url or ""
+        if self.image_url:
+            return self.image_url
+        if not self.catalog_product_id:
+            return ""
+        colour = (self.colour or "").strip().lower()
+        for im in self.catalog_product.gallery_images.all():
+            if colour and (im.colour_label or "").strip().lower() == colour:
+                return im.display_url
+        return self.catalog_product.display_image_url
 
     @property
     def line_total(self):
