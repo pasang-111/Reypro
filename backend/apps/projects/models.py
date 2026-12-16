@@ -888,6 +888,14 @@ class CatalogProductImage(models.Model):
         default="",
         help_text="e.g. White Oak, Matte Black — used to swap image on colour click",
     )
+    colour_finish = models.ForeignKey(
+        "ColourFinish",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="product_images",
+        help_text="The real catalogue colour/finish this photo shows. Used first when swapping photos on colour click.",
+    )
     is_primary = models.BooleanField(default=False)
     sort_order = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
