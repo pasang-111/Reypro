@@ -43,6 +43,7 @@ SETUP_TOKEN = os.getenv("SETUP_TOKEN", "")
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "config.media_headers.SmartGZipMiddleware",  # compress big JSON (skips images)
     "config.media_headers.MediaCrossOriginMiddleware",  # allow cross-origin <img> for /media/
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -89,6 +90,10 @@ else:
             "PASSWORD": os.getenv("DB_PASSWORD", ""),
             "HOST": os.getenv("DB_HOST", "localhost"),
             "PORT": os.getenv("DB_PORT", "5432"),
+            # Reuse DB connections: opening a new TLS Postgres connection on EVERY request
+            # costs 100-300 ms each. Persistent connections remove that per-request tax.
+            "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "600")),
+            "CONN_HEALTH_CHECKS": True,
         }
     }
 
