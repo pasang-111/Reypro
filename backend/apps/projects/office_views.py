@@ -21,7 +21,8 @@ from apps.projects.pricing import pricing_coverage_report, active_contract, proj
 def _is_office(user):
     if not user or not user.is_authenticated:
         return False
-    if user.is_superuser or user.is_staff:
+    # is_staff is set on every staff account, so it must not grant office rights
+    if user.is_superuser:
         return True
     profile = getattr(user, "profile", None)
     return bool(profile and profile.role in (Role.OFFICE, Role.ADMIN, Role.COORDINATOR))
