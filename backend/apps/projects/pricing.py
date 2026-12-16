@@ -414,6 +414,45 @@ def resolve_model_price(product, package: str | None = None, colour_name: str | 
 
 
 
+def _norm_colour(s) -> str:
+    return (s or "").strip().lower()
+
+
+def pick_finish_images(images, finish_id=None, name: str = "") -> list:
+    """
+    Photos that show one finish, best match first:
+      1. photo explicitly linked to that ColourFinish (colour_finish_id)
+      2. photo whose free-text label equals the finish name
+      3. photo whose label contains / is contained in the name ("Oak" <-> "Natural Oak")
+    Shared by the single-product and bulk finish builders so both return the same photo.
+    """
+    key = _norm_colour(name)
+    linked, exact, fuzzy = [], [], []
+    for im in images:
+        if not (getattr(im, "display_url", None) or getattr(im, "image_url", "")):
+            continue
+        if finish_id and getattr(im, "colour_finish_id", None) == finish_id:
+            linked.append(im)
+            continue
+        label = _norm_colour(getattr(im, "colour_label", ""))
+        if not label or not key:
+            continue
+        if label == key:
+            exact.append(im)
+        elif label in key or key in label:
+            fuzzy.append(im)
+    return linked or exact or fuzzy
+
+
+def finish_image_urls(images, finish_id=None, name: str = "") -> list[str]:
+    out: list[str] = []
+    for im in pick_finish_images(images, finish_id, name):
+        url = getattr(im, "display_url", None) or getattr(im, "image_url", "") or ""
+        if url and url not in out:
+            out.append(url)
+    return out
+
+
 def finish_options_for_product(project, product, package: str | None = None) -> list[dict]:
     """
     Per-finish (colour) options for a product with live price + inclusion state.
@@ -429,6 +468,10 @@ def finish_options_for_product(project, product, package: str | None = None) -> 
 
     options: list[dict] = []
     seen: set[str] = set()
+    try:  # one query for the whole product, not one per finish
+        gallery = list(CatalogProductImage.objects.filter(product_id=product.id).order_by("sort_order", "id"))
+    except Exception:
+        gallery = []
 
     # Prefer explicit variants linked to ColourFinish
     variants = list(
@@ -446,17 +489,9 @@ def finish_options_for_product(project, product, package: str | None = None) -> 
             continue
         seen.add(key)
         resolved = resolve_model_price(product, pkg, colour_name=str(cf.id if cf else name), project=project)
-        # Matching gallery image for this colour
-        img_url = ""
-        try:
-            for im in CatalogProductImage.objects.filter(product_id=product.id).order_by("sort_order", "id"):
-                label = (im.colour_label or "").strip().lower()
-                if label and label == key:
-                    img_url = getattr(im, "display_url", None) or getattr(im, "image_url", "") or ""
-                    if img_url:
-                        break
-        except Exception:
-            pass
+        # Matching gallery photos for this colour (linked finish first, then label)
+        img_urls = finish_image_urls(gallery, cf.id if cf else None, name)
+        img_url = img_urls[0] if img_urls else ""
         options.append({
             "id": cf.id if cf else None,
             "name": name,
@@ -470,6 +505,7 @@ def finish_options_for_product(project, product, package: str | None = None) -> 
             "colour_state": resolved.get("colour_state"),
             "variant_id": resolved.get("variant_id") or v.id,
             "image_url": img_url,
+            "image_urls": img_urls,
         })
 
     # Fallback: product.colour_options list when no variants
@@ -483,6 +519,7 @@ def finish_options_for_product(project, product, package: str | None = None) -> 
                 continue
             seen.add(name.lower())
             resolved = resolve_model_price(product, pkg, colour_name=name, project=project)
+            fb_urls = finish_image_urls(gallery, None, name)
             options.append({
                 "id": None,
                 "name": name,
@@ -495,7 +532,8 @@ def finish_options_for_product(project, product, package: str | None = None) -> 
                 "colour_lump_sum": resolved.get("colour_lump_sum"),
                 "colour_state": resolved.get("colour_state"),
                 "variant_id": resolved.get("variant_id"),
-                "image_url": "",
+                "image_url": fb_urls[0] if fb_urls else "",
+                "image_urls": fb_urls,
             })
 
     return options
