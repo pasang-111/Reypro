@@ -104,52 +104,105 @@ class PriceMatrixView(APIView):
         })
 
     def patch(self, request):
+        """Bulk upsert of matrix cells in a handful of queries (was ~4 queries PER cell).
+
+        Validates everything first, so a bad price rejects the whole request instead of
+        leaving a half-applied matrix behind.
+        """
+        from django.utils import timezone
+
         rows = request.data.get("rows") or []
         if not isinstance(rows, list) or not rows:
             return Response({"detail": "Provide rows: [{target_type, target_id, package_id|package_code, state, upgrade_price_inc_gst}]"}, status=400)
 
+        pkgs = list(InclusionPackage.objects.all())
+        by_id = {p.id: p for p in pkgs}
+        by_code = {p.code: p for p in pkgs}
+
+        # (package_id, target_type, target_id) -> (package, state, price)   last row wins
+        wanted: dict[tuple, tuple] = {}
+        for row in rows:
+            ttype = row.get("target_type")
+            tid = row.get("target_id")
+            if ttype not in ("product", "variant", "colour") or not tid:
+                continue
+            pkg = None
+            if row.get("package_id"):
+                try:
+                    pkg = by_id.get(int(row.get("package_id")))
+                except (TypeError, ValueError):
+                    pkg = None
+            elif row.get("package_code"):
+                pkg = by_code.get(row.get("package_code"))
+            if pkg is None:
+                continue
+            state = row.get("state") or "unavailable"
+            price = row.get("upgrade_price_inc_gst")
+            price_dec = None
+            if price not in (None, ""):
+                try:
+                    price_dec = Decimal(str(price))
+                except (InvalidOperation, TypeError):
+                    return Response({"detail": f"Invalid price for {ttype}:{tid}"}, status=400)
+            wanted[(pkg.id, ttype, int(tid))] = (pkg, state, price_dec)
+
+        if not wanted:
+            return Response({"updated": 0, "rows": [], "access_added": 0})
+
+        now = timezone.now()
         updated = []
         touched_products = set()
         with transaction.atomic():
-            for row in rows:
-                ttype = row.get("target_type")
-                tid = row.get("target_id")
-                pkg_id = row.get("package_id")
-                pkg_code = row.get("package_code")
-                state = row.get("state") or "unavailable"
-                price = row.get("upgrade_price_inc_gst")
-                if ttype not in ("product", "variant", "colour") or not tid:
-                    continue
-                if pkg_id:
-                    pkg = InclusionPackage.objects.filter(pk=pkg_id).first()
-                elif pkg_code:
-                    pkg = InclusionPackage.objects.filter(code=pkg_code).first()
-                else:
-                    continue
-                if not pkg:
-                    continue
-                price_dec = None
-                if price not in (None, ""):
-                    try:
-                        price_dec = Decimal(str(price))
-                    except (InvalidOperation, TypeError):
-                        return Response({"detail": f"Invalid price for {ttype}:{tid}"}, status=400)
-                obj, created = PackageAvailability.objects.update_or_create(
-                    package=pkg, target_type=ttype, target_id=int(tid),
-                    defaults={"state": state, "upgrade_price_inc_gst": price_dec},
+            existing = {
+                (r.package_id, r.target_type, r.target_id): r
+                for r in PackageAvailability.objects.filter(
+                    package_id__in={k[0] for k in wanted}, target_id__in={k[2] for k in wanted}
                 )
-                AuditLog.objects.create(
+            }
+            to_create, to_update = [], []
+            for key, (pkg, state, price_dec) in wanted.items():
+                obj = existing.get(key)
+                if obj is None:
+                    to_create.append(PackageAvailability(
+                        package=pkg, target_type=key[1], target_id=key[2],
+                        state=state, upgrade_price_inc_gst=price_dec))
+                else:
+                    obj.state, obj.upgrade_price_inc_gst, obj.updated_at = state, price_dec, now
+                    to_update.append(obj)
+            if to_create:
+                PackageAvailability.objects.bulk_create(to_create)
+            if to_update:
+                PackageAvailability.objects.bulk_update(to_update, ["state", "upgrade_price_inc_gst", "updated_at"])
+
+            # re-read ids of the rows we just wrote (needed for audit + response)
+            saved = {
+                (r.package_id, r.target_type, r.target_id): r
+                for r in PackageAvailability.objects.filter(
+                    package_id__in={k[0] for k in wanted}, target_id__in={k[2] for k in wanted}
+                )
+            }
+            created_keys = {(o.package_id, o.target_type, o.target_id) for o in to_create}
+            audit = []
+            variant_ids = []
+            for key, (pkg, state, price_dec) in wanted.items():
+                obj = saved[key]
+                audit.append(AuditLog(
                     actor=request.user, action="availability.upsert",
                     entity_type="PackageAvailability", entity_id=str(obj.id),
-                    after={"package": pkg.code, "target_type": ttype, "target_id": tid, "state": state, "price": str(price_dec)},
+                    after={"package": pkg.code, "target_type": key[1], "target_id": key[2],
+                           "state": state, "price": str(price_dec)},
+                ))
+                updated.append({"id": obj.id, "created": key in created_keys})
+                if state in ("included", "upgrade"):
+                    if key[1] == "product":
+                        touched_products.add(key[2])
+                    elif key[1] == "variant":
+                        variant_ids.append(key[2])
+            AuditLog.objects.bulk_create(audit)
+            if variant_ids:
+                touched_products.update(
+                    CatalogProductVariant.objects.filter(pk__in=variant_ids).values_list("product_id", flat=True)
                 )
-                updated.append({"id": obj.id, "created": created})
-                if ttype == "product" and state in ("included", "upgrade"):
-                    touched_products.add(int(tid))
-                elif ttype == "variant" and state in ("included", "upgrade"):
-                    pid = CatalogProductVariant.objects.filter(pk=tid).values_list("product_id", flat=True).first()
-                    if pid:
-                        touched_products.add(pid)
         from apps.projects.pricing import sync_product_access
         access_added = sync_product_access(touched_products)
         return Response({"updated": len(updated), "rows": updated, "access_added": access_added})
