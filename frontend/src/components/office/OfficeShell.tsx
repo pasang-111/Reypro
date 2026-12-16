@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ReactNode, useEffect, useState } from "react";
-import { apiFetch, cn } from "@/lib/api";
+import { apiFetch, apiFetchCached, cn } from "@/lib/api";
 import { clearAccessToken } from "@/lib/auth-storage";
 import { NotificationBar } from "@/components/shared/NotificationBar";
 import type { UserMe, Brand } from "@/lib/types";
@@ -79,7 +79,7 @@ export function OfficeShell({
   const [activeBrandId, setActiveBrandId] = useState<number | null>(null);
 
   useEffect(() => {
-    apiFetch<UserMe>("/api/auth/me/")
+    apiFetchCached<UserMe>("/api/auth/me/", { ttlMs: 5 * 60_000 })
       .then((u) => {
         setUser(u);
         const b = (u.brands || u.profile?.brands || []) as Brand[];
