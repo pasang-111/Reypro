@@ -158,9 +158,75 @@ export async function apiFetchCached<T = any>(
   return data;
 }
 
+/**
+ * STALE-WHILE-REVALIDATE: remembers the last response per endpoint (memory + sessionStorage, so it
+ * survives navigation AND a browser refresh). Screens paint the remembered data instantly and
+ * refresh it in the background, so revisiting a page shows real content instead of skeletons.
+ * Keyed by token tail so different users never see each other's data.
+ */
+const swrMem = new Map<string, any>();
+const SWR_PREFIX = "rp:swr:";
+const swrKey = (path: string, role: AuthRole) => `${role}:${(getAccessToken(role) || "").slice(-16)}:${path}`;
+
+export function peekCache<T = any>(path: string, role?: AuthRole): T | undefined {
+  const k = swrKey(path, role ?? roleForPath());
+  if (swrMem.has(k)) return swrMem.get(k) as T;
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const raw = sessionStorage.getItem(SWR_PREFIX + k);
+      if (raw) {
+        const v = JSON.parse(raw);
+        swrMem.set(k, v);
+        return v as T;
+      }
+    }
+  } catch {
+    /* storage unavailable */
+  }
+  return undefined;
+}
+
+function storeCache(path: string, role: AuthRole, data: any) {
+  const k = swrKey(path, role);
+  swrMem.set(k, data);
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const str = JSON.stringify(data);
+      if (str.length < 400_000) sessionStorage.setItem(SWR_PREFIX + k, str);
+    }
+  } catch {
+    /* quota exceeded - memory copy still works */
+  }
+}
+
+/**
+ * Calls onData with the remembered response immediately (if any), then again with fresh data.
+ * Resolves after the fresh data arrived; rejects only if the network request fails.
+ */
+export async function swrFetch<T = any>(
+  path: string,
+  onData: (data: T) => void,
+  opts: { role?: AuthRole } = {}
+): Promise<void> {
+  const role: AuthRole = opts.role ?? roleForPath();
+  const cached = peekCache<T>(path, role);
+  if (cached !== undefined) onData(cached);
+  const fresh = await apiFetch<T>(path, { role });
+  storeCache(path, role, fresh);
+  onData(fresh);
+}
+
 /** Drop cached entries (all, or those whose path starts with `prefix`) after a write. */
 export function invalidateApiCache(prefix?: string) {
-  if (!prefix) return apiCache.clear();
+  if (!prefix) {
+    swrMem.clear();
+    try {
+      Object.keys(sessionStorage).filter((k) => k.startsWith(SWR_PREFIX)).forEach((k) => sessionStorage.removeItem(k));
+    } catch {
+      /* ignore */
+    }
+    return apiCache.clear();
+  }
   Array.from(apiCache.keys()).forEach((k) => {
     if (k.split(":").slice(2).join(":").startsWith(prefix)) apiCache.delete(k);
   });
