@@ -175,21 +175,85 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     window.setTimeout(() => setToast(null), ms);
   }
 
-  const load = useCallback(async () => {
+   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const list = await apiFetch<ProjectSummary[] | { results: ProjectSummary[] }>(
-        "/api/client/projects/"
-      );
-      const projects = Array.isArray(list) ? list : list.results || [];
-      const project = projects[0];
-      if (!project) {
-        setError("No project found for your account");
+      // ONE request: project + categories + products + selections + phase_access
+      const boot = await apiFetch<{
+        project: ProjectSummary | null;
+        categories: SelectionCategory[];
+        products: CatalogRow[];
+        selections: SelectionRow[];
+        phase_access: PhaseAccessRow[];
+        marketplace_locked?: boolean;
+        message?: string | null;
+      }>(`/api/client/marketplace-bootstrap/?phase=${phase}`);
+
+      if (!boot.project) {
+        setError(boot.message || "No project found for your account");
         setLoading(false);
         return;
       }
-      setProjectId(project.id);
+
+      setProjectId(boot.project.id);
+
+      if (boot.marketplace_locked) {
+        setCategories([]);
+        setProducts([]);
+        setAccess(Array.isArray(boot.phase_access) ? boot.phase_access : []);
+        setError(boot.message || "Available once your contract is signed.");
+        setLoading(false);
+        return;
+      }
+
+      const cats = Array.isArray(boot.categories) ? boot.categories : [];
+      const prods = Array.isArray(boot.products) ? boot.products : [];
+      const existing = Array.isArray(boot.selections) ? boot.selections : [];
+      const acc = Array.isArray(boot.phase_access) ? boot.phase_access : [];
+
+      setCategories(cats.filter((c) => c.is_active !== false));
+      setAccess(acc);
+
+      const mapped = prods.map((p) => mapCard(p, phase));
+      setProducts(mapped);
+
+      const nextChosen: Record<string, number> = {};
+      const loose = new Set<number>();
+      const meta: Record<
+        number,
+        { selectionId: number; quantity: number; colour?: string; approved?: boolean }
+      > = {};
+      const prodById = new Map(mapped.map((p) => [Number(p.id), p]));
+      existing.forEach((row) => {
+        if (!row.catalog_product) return;
+        const pid = Number(row.catalog_product);
+        const prod = prodById.get(pid);
+        const subId =
+          prod?.subId ?? (row.subcategory != null ? Number(row.subcategory) : null);
+        const catId =
+          prod?.catId ??
+          (row.selection_category != null ? Number(row.selection_category) : null);
+        if (subId) nextChosen[`sub:${subId}`] = pid;
+        else if (catId) nextChosen[`cat:${catId}`] = pid;
+        else loose.add(pid);
+        meta[pid] = {
+          selectionId: Number(row.id),
+          quantity: Number(row.quantity ?? 1) || 1,
+          colour: row.colour || "",
+          approved: !!row.is_approved,
+        };
+      });
+      setChosen(nextChosen);
+      setLooseIds(loose);
+      setSelectionMeta(meta);
+    } catch (e) {
+      console.error(e);
+      setError(e instanceof Error ? e.message : "Failed to load marketplace");
+    } finally {
+      setLoading(false);
+    }
+  }, [phase]);
 
       const [catRes, prodRes, selRes, accessRes] = await Promise.all([
         apiFetch<SelectionCategory[] | { results: SelectionCategory[] }>(
