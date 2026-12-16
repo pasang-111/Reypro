@@ -317,19 +317,73 @@ class PriceContext:
 
 
 # ---------------------------------------------------------------------- listing helper
-def annotate_catalog_rows(project, products, rows, colour: str | None = None) -> bool:
+def _product_phase(prod, fallback: str | None) -> str:
+    from apps.projects.phase_utils import normalize_phase
+
+    raw = getattr(prod, "phase", "") or ""
+    if not raw and getattr(prod, "selection_category_id", None):  # only touch the relation when needed
+        raw = getattr(prod.selection_category, "phase", "") or ""
+    return normalize_phase(raw or fallback or "") or (raw or fallback or "")
+
+
+def _all_included(options: list[dict]) -> list[dict]:
+    """SOF rule: every colour / finish / product is included - no gating, no charge."""
+    out = []
+    for o in options:
+        o = dict(o)
+        o.update({
+            "state": "included", "effective_state": "included", "colour_state": "included",
+            "unit_price": 0.0, "price_inc_gst": 0.0, "colour_lump_sum": 0.0,
+        })
+        out.append(o)
+    return out
+
+
+def annotate_catalog_rows(project, products, rows, colour: str | None = None, phase: str | None = None) -> bool:
     """Attach package-aware price / state / finish_options to serialized product rows.
 
-    `products` and `rows` must be parallel lists. Returns False when the project has no
-    active contract (marketplace locked) - caller decides how to respond.
-    Constant number of DB queries regardless of how many products there are.
+    * Non-priced phases (SOF): everything is INCLUDED and free - the package matrix is not applied,
+      so no product, colour or finish is ever hidden or locked there.
+    * Priced phases (Internal): included / upgrade / unavailable per product AND colour from the
+      active contract's package matrix (with contract exceptions).
+
+    `products` and `rows` must be parallel lists. Returns False when the project has no active
+    contract (priced marketplace locked) - caller decides how to respond. Constant queries.
     """
+    from apps.projects.pricing import phase_pricing_mode
+
     ctx = PriceContext(project)
-    if not ctx.active:
-        return False
-    ctx.preload(products)
+    mode_cache: dict[str, str] = {}
+
+    def priced(ph: str) -> bool:
+        if ph not in mode_cache:
+            mode_cache[ph] = phase_pricing_mode(project, ph)
+        return mode_cache[ph] == "package_priced"
+
+    phases = [_product_phase(p, phase) for p in products]
+    if not ctx.active and (not products or all(priced(ph) for ph in phases)):
+        return False  # priced marketplace stays locked until a contract is active (SOF-only lists still serve)
+    ctx.preload(products) if ctx.active else None
     pkg = ctx.package_code
-    for row, prod in zip(rows, products):
+    for row, prod, ph in zip(rows, products, phases):
+        if not priced(ph) or not ctx.active:
+            # ---- SOF / non-priced: all included, nothing gated ----
+            row.update({
+                "state": "included", "badge": "included", "effective_state": "included",
+                "colour_state": "included", "colour_lump_sum": 0.0, "confirmed_colour": None,
+                "price_inc_gst": 0.0, "unit_price": 0.0, "package_tier": pkg, "inclusion": "included",
+                "is_upgrade": False, "is_available": True,
+            })
+            if ctx.active:
+                try:
+                    opts = _all_included(ctx.finish_options(prod))
+                except Exception:
+                    opts = []
+                row["finish_options"] = opts
+                if opts:
+                    row["colour_options"] = [f["name"] for f in opts]
+            continue
+
         confirmed = ctx.confirmed_colour(prod)
         colour_arg = colour or (str(confirmed.id) if confirmed is not None else None)
         resolved = ctx.resolve_model_price(prod, colour_name=colour_arg)
