@@ -2,21 +2,23 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { apiFetch, formatMoney } from "@/lib/api";
+import { apiFetch, apiFetchCached, formatMoney } from "@/lib/api";
 import { SelectionGroups } from "@/components/client/SelectionGroups";
 import { pickProject } from "@/lib/stages";
 
 export const CART_EVENT = "reypro:cart";
 
+let lastCart: any = null; // survives page changes so the badge never blinks back to 0
+
 export function CartButton() {
   const [pid, setPid] = useState<number | null>(null);
-  const [cart, setCart] = useState<any>(null);
+  const [cart, setCart] = useState<any>(lastCart);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
 
   useEffect(() => {
-    apiFetch("/api/client/projects/")
+    apiFetchCached("/api/client/projects/")
       .then((d) => setPid((pickProject(d) as any)?.id ?? null))
       .catch(() => {});
   }, []);
@@ -24,7 +26,8 @@ export function CartButton() {
   const load = useCallback(async () => {
     if (!pid) return;
     try {
-      setCart(await apiFetch(`/api/client/projects/${pid}/cart/`));
+      lastCart = await apiFetch(`/api/client/projects/${pid}/cart/`);
+      setCart(lastCart);
     } catch (e: any) {
       setNotes([e.message]);
     }
@@ -32,17 +35,30 @@ export function CartButton() {
 
   useEffect(() => {
     load();
-    window.addEventListener(CART_EVENT, load);
-    return () => window.removeEventListener(CART_EVENT, load);
+    const onCart = (e: Event) => {
+      const next = (e as CustomEvent).detail?.cart;
+      if (next) setCart((lastCart = next)); // response already carries the cart
+      else load();
+    };
+    window.addEventListener(CART_EVENT, onCart);
+    return () => window.removeEventListener(CART_EVENT, onCart);
   }, [load]);
 
   async function change(id: number, quantity?: number) {
     setBusy(true);
+    const before = cart;
+    // Show the change at once; the server response corrects totals.
+    const phases = cart.phases.map((p: any) => ({
+      ...p,
+      lines: p.lines.flatMap((l: any) => (l.id !== id ? [l] : quantity ? [{ ...l, quantity }] : [])),
+    }));
+    setCart({ ...cart, phases, totals: { ...cart.totals, count: phases.reduce((n: number, p: any) => n + p.lines.length, 0) } });
     try {
       setCart(await apiFetch(`/api/client/projects/${pid}/cart/${id}/`,
         quantity ? { method: "PATCH", body: JSON.stringify({ quantity }) } : { method: "DELETE" }));
       window.dispatchEvent(new Event(CART_EVENT));
     } catch (e: any) {
+      setCart(before);
       setNotes([e.message]);
     } finally {
       setBusy(false);
