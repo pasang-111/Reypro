@@ -171,7 +171,7 @@ export function UsersAdmin() {
         });
         showToast("Staff updated");
       } else {
-        body.password = form.password || "ChangeMe123!";
+        body.password = form.password; // blank: they use "Forgot password"
         await apiFetch("/api/supervisor/users/", {
           method: "POST",
           body: JSON.stringify(body),
