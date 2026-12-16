@@ -80,4 +80,4 @@ class AuthTests(TestCase):
     def test_supervisor_has_no_office_rights_and_client_no_staff_rights(self):
         self.assertEqual(self.as_user(self.supervisor).get("/api/office/dashboard/").status_code, 403)
         self.assertEqual(self.as_user(self.owner).get("/api/supervisor/projects/").status_code, 403)
-````
+
