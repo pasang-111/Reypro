@@ -4,6 +4,7 @@ Django settings for Reypro integrated portal.
 import os
 from pathlib import Path
 from datetime import timedelta
+from urllib.parse import urlparse, unquote
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -74,6 +75,16 @@ TEMPLATES = [
 ]
 
 # Database
+def _expand_render_host(host: str) -> str:
+    """Expand short Render internal hosts: dpg-xxx → dpg-xxx.{region}-postgres.render.com"""
+    if not host:
+        return host
+    region = (os.getenv("DB_REGION") or os.getenv("RENDER_REGION") or "singapore").strip()
+    if host.startswith("dpg-") and ".render.com" not in host:
+        return f"{host}.{region}-postgres.render.com"
+    return host
+
+
 if os.getenv("USE_SQLITE", "True").lower() in ("1", "true", "yes"):
     DATABASES = {
         "default": {
@@ -82,20 +93,46 @@ if os.getenv("USE_SQLITE", "True").lower() in ("1", "true", "yes"):
         }
     }
 else:
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.postgresql",
-            "NAME": os.getenv("DB_NAME", "reypro"),
-            "USER": os.getenv("DB_USER", "reypro"),
-            "PASSWORD": os.getenv("DB_PASSWORD", ""),
-            "HOST": os.getenv("DB_HOST", "localhost"),
-            "PORT": os.getenv("DB_PORT", "5432"),
-            # Reuse DB connections: opening a new TLS Postgres connection on EVERY request
-            # costs 100-300 ms each. Persistent connections remove that per-request tax.
-            "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "600")),
-            "CONN_HEALTH_CHECKS": True,
+    database_url = (os.getenv("DATABASE_URL") or "").strip()
+    if database_url:
+        u = urlparse(database_url)
+        host = _expand_render_host(u.hostname or "localhost")
+        DATABASES = {
+            "default": {
+                "ENGINE": "django.db.backends.postgresql",
+                "NAME": (u.path or "/reypro").lstrip("/") or "reypro",
+                "USER": unquote(u.username or "reypro"),
+                "PASSWORD": unquote(u.password or ""),
+                "HOST": host,
+                "PORT": str(u.port or "5432"),
+                # Reuse DB connections: opening a new TLS Postgres connection on EVERY request
+                # costs 100-300 ms each. Persistent connections remove that per-request tax.
+                "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "600")),
+                "CONN_HEALTH_CHECKS": True,
+                "OPTIONS": {
+                    "sslmode": os.getenv("DB_SSLMODE", "require"),
+                },
+            }
         }
-    }
+    else:
+        host = _expand_render_host(os.getenv("DB_HOST", "localhost"))
+        DATABASES = {
+            "default": {
+                "ENGINE": "django.db.backends.postgresql",
+                "NAME": os.getenv("DB_NAME", "reypro"),
+                "USER": os.getenv("DB_USER", "reypro"),
+                "PASSWORD": os.getenv("DB_PASSWORD", ""),
+                "HOST": host,
+                "PORT": os.getenv("DB_PORT", "5432"),
+                # Reuse DB connections: opening a new TLS Postgres connection on EVERY request
+                # costs 100-300 ms each. Persistent connections remove that per-request tax.
+                "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "600")),
+                "CONN_HEALTH_CHECKS": True,
+                "OPTIONS": {
+                    "sslmode": os.getenv("DB_SSLMODE", "require"),
+                },
+            }
+        }
 
 AUTH_USER_MODEL = "accounts.User"
 
