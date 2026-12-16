@@ -168,6 +168,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
   >({});
   const [adding, setAdding] = useState<number | null>(null);
   const [onlyTodo, setOnlyTodo] = useState(false);
+  const [sort, setSort] = useState("default");
   const [detailId, setDetailId] = useState<number | null>(null);
 
   function notify(msg: string, ms = 2600) {
@@ -282,7 +283,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
   /* products visible at current drill level */
   const visibleProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return products.filter((p) => {
+    const rows = products.filter((p) => {
       if (q) {
         const hit =
           p.name.toLowerCase().includes(q) ||
@@ -302,7 +303,10 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       }
       return true;
     });
-  }, [products, search, activeTopId, activeSubId, subCategories]);
+    if (sort === "default") return rows;
+    return [...rows].sort((a, b) =>
+      String((a as any)[sort] || "").localeCompare(String((b as any)[sort] || "")));
+  }, [products, search, activeTopId, activeSubId, subCategories, sort]);
 
   /* progress: one choice per subcategory, or per top category when no subs */
   const selectionSlots = useMemo(() => {
@@ -689,6 +693,36 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         </div>
       ) : (
         <>
+          {/* Category tree: jump to any category or subcategory */}
+          <nav aria-label="Categories" className="mb-4 rounded-2xl border border-stone-200 bg-white p-3 text-sm">
+            <div className="mb-2 flex justify-between gap-2">
+              <button type="button" className="font-semibold underline" onClick={() => { setActiveTopId(null); setActiveSubId(null); }}>All categories</button>
+              <select aria-label="Sort products" value={sort} onChange={(e) => setSort(e.target.value)} className="rounded-lg border px-2 py-1">
+                <option value="default">Recommended</option>
+                <option value="name">Name A–Z</option>
+                <option value="brand">Brand A–Z</option>
+              </select>
+            </div>
+            {topCategories.map((top) => {
+              const subs = categories.filter((c) => c.parent === top.id);
+              const count = products.filter((x) => x.catId === top.id || subs.some((s) => s.id === x.subId)).length;
+              return (
+                <div key={top.id} className="flex flex-wrap items-center gap-1.5 border-t border-stone-100 py-1.5">
+                  <button type="button" onClick={() => { setActiveTopId(top.id); setActiveSubId(null); }}
+                    className={cn("w-40 text-left font-medium", activeTopId === top.id && "text-amber-700")}>
+                    {top.label} ({count})
+                  </button>
+                  {subs.map((s) => (
+                    <button key={s.id} type="button" onClick={() => { setActiveTopId(top.id); setActiveSubId(s.id); }}
+                      className={cn("rounded-full border px-2.5 py-0.5 text-xs", activeSubId === s.id && "bg-stone-900 text-white")}>
+                      {s.label} ({products.filter((x) => x.subId === s.id).length})
+                    </button>
+                  ))}
+                </div>
+              );
+            })}
+          </nav>
+
           {/* ========== LEVEL 0: Top categories ========== */}
           {!activeTopId && (
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
