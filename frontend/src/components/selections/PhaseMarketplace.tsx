@@ -105,7 +105,10 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
         ? Number(p.unit_price)
         : null;
   const nonPriced = phasePricingMode(phase) === "none";
-  const state = ((p as any).effective_state || p.state || (p.is_upgrade ? "upgrade" : "included")).toLowerCase();
+  // Prefer API-annotated state (package matrix). SOF is always free / included.
+  const state = nonPriced
+    ? "included"
+    : ((p as any).effective_state || p.state || (p.is_upgrade ? "upgrade" : "included")).toLowerCase();
   const inclusion = nonPriced
     ? "included"
     : state === "upgrade"
@@ -113,6 +116,7 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
       : state === "unavailable"
         ? "unavailable"
         : "included";
+  // SOF: free. Internal: matrix price (upgrade amount or included null).
   const price = nonPriced ? null : resolvedPrice;
   const rawImages = Array.isArray((p as any).images) ? (p as any).images : [];
   const images = rawImages
@@ -178,84 +182,135 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
 }
 
 /**
- * Split each product into one marketplace card per available colour/finish.
- * Clients see separate cards (image + price + badge) instead of one card with many swatches.
- * Unavailable finishes are omitted so the grid stays clean.
+ * Mirror every catalogue colour/finish as its own marketplace card.
+ *
+ * Pricing rules (from package matrix / backend annotate_catalog_rows):
+ * - SOF (phasePricingMode = "none"): every colour is Included and free.
+ * - Internal (package_priced): each colour uses matrix state
+ *   included | upgrade | unavailable with the matrix unit price / lump sum.
+ *
+ * Unavailable colours still appear (greyed) so the client sees the full
+ * catalogue range for that product — they just cannot select them.
  */
-function expandProductsByColour(products: MarketProduct[]): MarketProduct[] {
+function expandProductsByColour(
+  products: MarketProduct[],
+  phase: SelectionPhase
+): MarketProduct[] {
+  const sofFree = phasePricingMode(phase) === "none";
   const out: MarketProduct[] = [];
-  for (const p of products) {
-    const opts = (p.finishOptions || []).filter((f) => {
-      const s = (f.effective_state || f.state || "").toLowerCase();
-      return s !== "unavailable";
-    });
 
-    // No finishes (or only one) → keep a single card
-    if (opts.length <= 1) {
-      const only = opts[0] || null;
-      const state = (only?.effective_state || only?.state || p.inclusion || "included") as
-        | "included"
-        | "upgrade"
-        | "unavailable";
-      const price = only?.price_inc_gst ?? only?.unit_price ?? p.upgradePrice ?? null;
-      out.push({
+  for (const p of products) {
+    // Prefer API finish_options (catalogue + matrix). Fall back to legacy names.
+    const opts =
+      (p.finishOptions && p.finishOptions.length > 0
+        ? p.finishOptions
+        : (p.finishes || []).map((name) => ({
+            name,
+            state: sofFree ? "included" : p.inclusion || "included",
+            effective_state: sofFree ? "included" : p.inclusion || "included",
+            price_inc_gst: sofFree ? 0 : p.upgradePrice ?? null,
+            unit_price: sofFree ? 0 : p.upgradePrice ?? null,
+            colour_lump_sum: sofFree ? 0 : p.colourUpgrade ?? null,
+            variant_id: p.variant_id ?? null,
+            image_url: photoFor(p, name) || p.imageUrl,
+            swatch: "",
+          }))) || [];
+
+    const makeCard = (
+      fin: (typeof opts)[number] | null,
+      split: boolean
+    ): MarketProduct => {
+      // SOF: always free / included regardless of matrix noise
+      let state = (
+        sofFree
+          ? "included"
+          : (fin?.effective_state || fin?.state || p.inclusion || "included")
+      ) as "included" | "upgrade" | "unavailable";
+      if (sofFree) state = "included";
+
+      const rawPrice = sofFree
+        ? null
+        : fin?.price_inc_gst ?? fin?.unit_price ?? p.upgradePrice ?? null;
+      const price =
+        state === "upgrade" && rawPrice != null && Number(rawPrice) > 0
+          ? Number(rawPrice)
+          : undefined;
+
+      const lump =
+        sofFree
+          ? undefined
+          : fin?.colour_lump_sum != null && Number(fin.colour_lump_sum) > 0
+            ? Number(fin.colour_lump_sum)
+            : undefined;
+
+      const colourName = fin?.name || p.activeColour;
+      const colourImg =
+        (fin as any)?.image_url ||
+        photoFor(p, colourName) ||
+        p.imageUrl;
+
+      // Gallery only for this colour when split
+      const images = !fin
+        ? p.images
+        : (p.images || []).filter((im) => {
+            if (typeof im === "string") return true;
+            const label = (im.colour_label || "").trim().toLowerCase();
+            const finId = im.colour_finish ?? null;
+            if (!label && finId == null) return true;
+            if (fin.id != null && finId === fin.id) return true;
+            if (label && colourName && label === colourName.toLowerCase()) return true;
+            return false;
+          });
+
+      // Single-finish option list so ProductCard shows the colour strip, not a multi picker
+      const singleFinish = fin
+        ? [
+            {
+              ...fin,
+              state,
+              effective_state: state,
+              price_inc_gst: sofFree ? 0 : fin.price_inc_gst ?? fin.unit_price ?? null,
+              unit_price: sofFree ? 0 : fin.unit_price ?? fin.price_inc_gst ?? null,
+              colour_lump_sum: sofFree ? 0 : fin.colour_lump_sum ?? null,
+            },
+          ]
+        : p.finishOptions;
+
+      return {
         ...p,
+        id: p.id,
         baseProductId: Number(p.baseProductId ?? p.id),
-        cardKey: only ? `${p.id}::${only.name}` : String(p.id),
-        colourSplit: !!only,
-        activeColour: only?.name || p.activeColour,
-        finishOptions: only ? [only] : p.finishOptions,
-        finishes: only ? [only.name] : p.finishes,
+        cardKey: fin ? `${p.id}::${fin.name}` : String(p.id),
+        colourSplit: split,
+        name: p.name,
+        activeColour: colourName,
+        finishOptions: singleFinish,
+        finishes: fin ? [fin.name] : p.finishes,
         inclusion: state,
-        upgradePrice: state === "upgrade" && price != null ? Number(price) : undefined,
-        variant_id: only?.variant_id ?? p.variant_id ?? null,
-        imageUrl: only?.image_url || photoFor(p, only?.name) || p.imageUrl,
-        colourUpgrade:
-          only?.colour_lump_sum != null && Number(only.colour_lump_sum) > 0
-            ? Number(only.colour_lump_sum)
-            : p.colourUpgrade,
-      });
+        upgradePrice: price,
+        variant_id: fin?.variant_id ?? p.variant_id ?? null,
+        imageUrl: colourImg,
+        images,
+        colourUpgrade: lump,
+      };
+    };
+
+    if (opts.length === 0) {
+      // Product with no colour variants — still one card (SOF free / Internal matrix on product)
+      out.push(
+        makeCard(null, false)
+      );
       continue;
     }
 
-    // Multiple colours → one dedicated card each
+    if (opts.length === 1) {
+      out.push(makeCard(opts[0], true));
+      continue;
+    }
+
+    // Multiple colours from catalogue → one card each (including unavailable)
     for (const fin of opts) {
-      const state = (fin.effective_state || fin.state || "included") as
-        | "included"
-        | "upgrade"
-        | "unavailable";
-      const price = fin.price_inc_gst ?? fin.unit_price ?? null;
-      const colourImg = fin.image_url || photoFor(p, fin.name) || p.imageUrl;
-      out.push({
-        ...p,
-        // Keep numeric id as catalog product id for API calls
-        id: p.id,
-        baseProductId: Number(p.baseProductId ?? p.id),
-        cardKey: `${p.id}::${fin.name}`,
-        colourSplit: true,
-        name: p.name,
-        activeColour: fin.name,
-        finishOptions: [fin],
-        finishes: [fin.name],
-        inclusion: state,
-        upgradePrice: state === "upgrade" && price != null ? Number(price) : undefined,
-        variant_id: fin.variant_id ?? p.variant_id ?? null,
-        imageUrl: colourImg,
-        // Filter gallery images to this colour where possible
-        images: (p.images || []).filter((im) => {
-          if (typeof im === "string") return true;
-          const label = (im.colour_label || "").trim().toLowerCase();
-          const finId = im.colour_finish ?? null;
-          if (!label && finId == null) return true; // untagged – keep as fallback
-          if (fin.id != null && finId === fin.id) return true;
-          if (label && label === fin.name.toLowerCase()) return true;
-          return false;
-        }),
-        colourUpgrade:
-          fin.colour_lump_sum != null && Number(fin.colour_lump_sum) > 0
-            ? Number(fin.colour_lump_sum)
-            : undefined,
-      });
+      out.push(makeCard(fin, true));
     }
   }
   return out;
@@ -443,13 +498,13 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       }
       return true;
     });
-    // One card per colour so clients are not confused by multi-swatch products
-    const expanded = expandProductsByColour(rows);
+    // One card per catalogue colour; SOF free, Internal matrix-priced
+    const expanded = expandProductsByColour(rows, phase);
     if (sort === "default") return expanded;
     return [...expanded].sort((a, b) =>
       String((a as any)[sort] || "").localeCompare(String((b as any)[sort] || ""))
     );
-  }, [products, search, activeTopId, activeSubId, subCategories, sort]);
+  }, [products, search, activeTopId, activeSubId, subCategories, sort, phase]);
 
   /* progress: one choice per subcategory, or per top category when no subs */
   const selectionSlots = useMemo(() => {
@@ -486,6 +541,11 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     const isLocked = accessRow?.state === "locked" || accessRow?.is_locked;
     if (isLocked) {
       notify(accessRow?.reason || "This phase is locked until the previous phase is approved.", 4200);
+      return;
+    }
+    // Internal matrix: block unavailable colours; SOF is never unavailable
+    if (phasePricingMode(phase) !== "none" && p.inclusion === "unavailable") {
+      notify("This colour is not part of your package.", 4200);
       return;
     }
     const pid = Number(p.baseProductId ?? p.id);
