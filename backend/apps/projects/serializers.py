@@ -778,11 +778,169 @@ class CatalogProductSerializer(serializers.ModelSerializer):
         assign_parsed(product, *single)
         product.save(update_fields=["image", "image_url", "updated_at"])
 
+    def _sync_variants_from_colours(self, product, gallery=None):
+        """
+        Keep CatalogProductVariant in step with product-catalogue colours.
+
+        Sources:
+        1. Gallery rows tagged with a real ColourFinish
+        2. colour_options names that match an active ColourFinish
+        3. Free-text colour_options with no matching finish → label-only variant
+
+        New finishes get an active variant (package defaults INCLUDED).
+        Variants no longer referenced are soft-deactivated (matrix history kept).
+        Client marketplace finish_options is driven by these variants.
+        """
+        from apps.projects.models import CatalogProductVariant, ColourFinish
+
+        finishes = {f.pk: f for f in ColourFinish.objects.filter(is_active=True)}
+        by_name = {}
+        for f in finishes.values():
+            key = (f.name or "").strip().lower()
+            if key:
+                by_name.setdefault(key, f)
+            slug = (f.slug or "").strip().lower()
+            if slug:
+                by_name.setdefault(slug, f)
+
+        wanted_finish_ids = set()
+        wanted_labels = set()
+
+        if gallery is not None:
+            for row in gallery or []:
+                if not isinstance(row, dict):
+                    continue
+                fid = row.get("colour_finish_id")
+                if fid in (None, ""):
+                    fid = row.get("colour_finish")
+                try:
+                    fid_int = int(fid) if fid not in (None, "") else None
+                except (TypeError, ValueError):
+                    fid_int = None
+                if fid_int and fid_int in finishes:
+                    wanted_finish_ids.add(fid_int)
+                    continue
+                label = str(row.get("colour_label") or "").strip()
+                if label:
+                    match = by_name.get(label.lower())
+                    if match:
+                        wanted_finish_ids.add(match.pk)
+                    else:
+                        wanted_labels.add(label.lower())
+
+        raw_opts = product.colour_options or []
+        if isinstance(raw_opts, str):
+            raw_opts = [s.strip() for s in raw_opts.split(",") if s.strip()]
+        for name in raw_opts:
+            label = str(name or "").strip()
+            if not label:
+                continue
+            match = by_name.get(label.lower())
+            if match:
+                wanted_finish_ids.add(match.pk)
+            else:
+                wanted_labels.add(label.lower())
+
+        existing = list(
+            CatalogProductVariant.objects.filter(product=product).select_related("colour_finish")
+        )
+        by_finish = {v.colour_finish_id: v for v in existing if v.colour_finish_id}
+        by_label = {
+            (v.colour_label or "").strip().lower(): v
+            for v in existing
+            if not v.colour_finish_id and (v.colour_label or "").strip()
+        }
+
+        max_order = max((v.sort_order for v in existing), default=-1)
+        touched_ids = set()
+
+        for fid in wanted_finish_ids:
+            finish = finishes.get(fid)
+            if not finish:
+                continue
+            v = by_finish.get(fid)
+            if v is None:
+                max_order += 1
+                v = CatalogProductVariant.objects.create(
+                    product=product,
+                    colour_finish=finish,
+                    colour_label=(finish.name or "")[:80],
+                    is_active=True,
+                    sort_order=max_order,
+                )
+            else:
+                updates = []
+                if not v.is_active:
+                    v.is_active = True
+                    updates.append("is_active")
+                desired_label = (finish.name or "")[:80]
+                if (v.colour_label or "") != desired_label:
+                    v.colour_label = desired_label
+                    updates.append("colour_label")
+                if updates:
+                    updates.append("updated_at")
+                    v.save(update_fields=updates)
+            touched_ids.add(v.pk)
+
+        for label_key in wanted_labels:
+            v = by_label.get(label_key)
+            if v is None:
+                max_order += 1
+                display = next(
+                    (
+                        str(n).strip()
+                        for n in (raw_opts or [])
+                        if str(n or "").strip().lower() == label_key
+                    ),
+                    label_key,
+                )[:80]
+                v = CatalogProductVariant.objects.create(
+                    product=product,
+                    colour_finish=None,
+                    colour_label=display,
+                    is_active=True,
+                    sort_order=max_order,
+                )
+            elif not v.is_active:
+                v.is_active = True
+                v.save(update_fields=["is_active", "updated_at"])
+            touched_ids.add(v.pk)
+
+        for v in existing:
+            if v.pk in touched_ids or not v.is_active:
+                continue
+            v.is_active = False
+            v.save(update_fields=["is_active", "updated_at"])
+
+        names = []
+        seen = set()
+        for fid in wanted_finish_ids:
+            finish = finishes.get(fid)
+            if finish and finish.name and finish.name.lower() not in seen:
+                names.append(finish.name)
+                seen.add(finish.name.lower())
+        for label_key in sorted(wanted_labels):
+            if label_key not in seen:
+                display = next(
+                    (
+                        str(n).strip()
+                        for n in (raw_opts or [])
+                        if str(n or "").strip().lower() == label_key
+                    ),
+                    label_key,
+                )
+                names.append(display)
+                seen.add(label_key)
+        if names != list(product.colour_options or []):
+            product.colour_options = names
+            product.save(update_fields=["colour_options", "updated_at"])
+
     def create(self, validated_data):
         gallery = validated_data.pop("gallery", None)
         product = super().create(validated_data)
         self._sync_gallery(product, gallery)
         self._apply_single_image(product)
+        self._sync_variants_from_colours(product, gallery)
         return product
 
     def update(self, instance, validated_data):
@@ -791,6 +949,8 @@ class CatalogProductSerializer(serializers.ModelSerializer):
         if gallery is not None:
             self._sync_gallery(product, gallery)
         self._apply_single_image(product)
+        # Catalogue colours / finishes drive client colour cards + price matrix variants
+        self._sync_variants_from_colours(product, gallery)
         return product
 
 
