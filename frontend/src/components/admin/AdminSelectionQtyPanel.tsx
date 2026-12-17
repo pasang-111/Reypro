@@ -41,17 +41,17 @@ export function AdminSelectionQtyPanel({ projectId, phase, onInvoiceGenerated }:
     setError("");
     try {
       const q = phase ? `?phase=${encodeURIComponent(phase)}` : "";
-      const data = await apiFetch<any>(`/api/office/projects/${projectId}/selection-lifecycle/${q}`);
-      const items = data?.items || data?.lines || data?.selection_items || [];
+      const data = await apiFetch<any>(`/api/supervisor/projects/${projectId}/selections/${q}`);
+      const items: any[] = Array.isArray(data) ? data : data?.results || data?.items || [];
       setLines(
         items.map((it: any) => ({
           id: it.id,
-          product_name: it.product_name || it.name,
-          colour_name: it.colour_name || it.colour || it.finish,
+          product_name: it.name,
+          colour_name: it.colour || it.finish,
           unit: it.unit || "ea",
           quantity: Number(it.quantity ?? 1),
-          unit_price_inc_gst: it.unit_price_inc_gst ?? it.unit_price ?? null,
-          price_state: it.price_state || it.state,
+          unit_price_inc_gst: it.unit_price != null ? Number(it.unit_price) : null,
+          price_state: it.price_state,
           phase: it.phase,
         }))
       );
@@ -71,7 +71,7 @@ export function AdminSelectionQtyPanel({ projectId, phase, onInvoiceGenerated }:
     setError("");
     try {
       const res = await apiFetch<any>(
-        `/api/office/projects/${projectId}/selection-lines/${lineId}/qty/`,
+        `/api/supervisor/projects/${projectId}/selections/${lineId}/`,
         {
           method: "PATCH",
           body: JSON.stringify({ quantity }),
@@ -82,9 +82,9 @@ export function AdminSelectionQtyPanel({ projectId, phase, onInvoiceGenerated }:
           l.id === lineId
             ? {
                 ...l,
-                quantity: res.quantity,
-                unit_price_inc_gst: res.unit_price_inc_gst,
-                price_state: res.price_state,
+                quantity: Number(res.quantity ?? quantity),
+                unit_price_inc_gst: res.unit_price != null ? Number(res.unit_price) : l.unit_price_inc_gst,
+                price_state: res.price_state ?? l.price_state,
               }
             : l
         )
@@ -101,11 +101,11 @@ export function AdminSelectionQtyPanel({ projectId, phase, onInvoiceGenerated }:
     setError("");
     setNotice("");
     try {
-      const res = await apiFetch<any>(`/api/office/projects/${projectId}/generate-invoice/`, {
+      const res = await apiFetch<any>(`/api/office/projects/${projectId}/invoices/`, {
         method: "POST",
-        body: JSON.stringify({ phase: phase || undefined }),
+        body: JSON.stringify({ phase: phase || "internal" }),
       });
-      setNotice(`Invoice #${res.id} generated – total ${formatMoney(res.total_inc_gst)}`);
+      setNotice(`Invoice ${res.invoice_number || `#${res.id}`} generated – total ${formatMoney(res.total_incl_gst)}`);
       onInvoiceGenerated?.(res);
     } catch (e: any) {
       setError(e?.message || String(e));
