@@ -70,6 +70,12 @@ type MarketProduct = ProductCardData & {
   specs?: string[];
   categoryLabel?: string;
   variant_id?: number | null;
+  /** Catalog product id (stable when one product is split into colour cards) */
+  baseProductId?: number;
+  /** Unique key for a colour-split card: "123" or "123::Matte Black" */
+  cardKey?: string;
+  /** True when this card represents a single colour of a multi-colour product */
+  colourSplit?: boolean;
 };
 
 /** Photo tagged with this colour, else the main photo. */
@@ -165,7 +171,94 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
     subId: p.subcategory ?? null,
     subLabel: p.subcategory_label || "",
     catLabel: p.category_label || "",
+    baseProductId: Number(p.id),
+    cardKey: String(p.id),
+    colourSplit: false,
   };
+}
+
+/**
+ * Split each product into one marketplace card per available colour/finish.
+ * Clients see separate cards (image + price + badge) instead of one card with many swatches.
+ * Unavailable finishes are omitted so the grid stays clean.
+ */
+function expandProductsByColour(products: MarketProduct[]): MarketProduct[] {
+  const out: MarketProduct[] = [];
+  for (const p of products) {
+    const opts = (p.finishOptions || []).filter((f) => {
+      const s = (f.effective_state || f.state || "").toLowerCase();
+      return s !== "unavailable";
+    });
+
+    // No finishes (or only one) → keep a single card
+    if (opts.length <= 1) {
+      const only = opts[0] || null;
+      const state = (only?.effective_state || only?.state || p.inclusion || "included") as
+        | "included"
+        | "upgrade"
+        | "unavailable";
+      const price = only?.price_inc_gst ?? only?.unit_price ?? p.upgradePrice ?? null;
+      out.push({
+        ...p,
+        baseProductId: Number(p.baseProductId ?? p.id),
+        cardKey: only ? `${p.id}::${only.name}` : String(p.id),
+        colourSplit: !!only,
+        activeColour: only?.name || p.activeColour,
+        finishOptions: only ? [only] : p.finishOptions,
+        finishes: only ? [only.name] : p.finishes,
+        inclusion: state,
+        upgradePrice: state === "upgrade" && price != null ? Number(price) : undefined,
+        variant_id: only?.variant_id ?? p.variant_id ?? null,
+        imageUrl: only?.image_url || photoFor(p, only?.name) || p.imageUrl,
+        colourUpgrade:
+          only?.colour_lump_sum != null && Number(only.colour_lump_sum) > 0
+            ? Number(only.colour_lump_sum)
+            : p.colourUpgrade,
+      });
+      continue;
+    }
+
+    // Multiple colours → one dedicated card each
+    for (const fin of opts) {
+      const state = (fin.effective_state || fin.state || "included") as
+        | "included"
+        | "upgrade"
+        | "unavailable";
+      const price = fin.price_inc_gst ?? fin.unit_price ?? null;
+      const colourImg = fin.image_url || photoFor(p, fin.name) || p.imageUrl;
+      out.push({
+        ...p,
+        // Keep numeric id as catalog product id for API calls
+        id: p.id,
+        baseProductId: Number(p.baseProductId ?? p.id),
+        cardKey: `${p.id}::${fin.name}`,
+        colourSplit: true,
+        name: p.name,
+        activeColour: fin.name,
+        finishOptions: [fin],
+        finishes: [fin.name],
+        inclusion: state,
+        upgradePrice: state === "upgrade" && price != null ? Number(price) : undefined,
+        variant_id: fin.variant_id ?? p.variant_id ?? null,
+        imageUrl: colourImg,
+        // Filter gallery images to this colour where possible
+        images: (p.images || []).filter((im) => {
+          if (typeof im === "string") return true;
+          const label = (im.colour_label || "").trim().toLowerCase();
+          const finId = im.colour_finish ?? null;
+          if (!label && finId == null) return true; // untagged – keep as fallback
+          if (fin.id != null && finId === fin.id) return true;
+          if (label && label === fin.name.toLowerCase()) return true;
+          return false;
+        }),
+        colourUpgrade:
+          fin.colour_lump_sum != null && Number(fin.colour_lump_sum) > 0
+            ? Number(fin.colour_lump_sum)
+            : undefined,
+      });
+    }
+  }
+  return out;
 }
 
 export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
@@ -334,7 +427,8 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         const hit =
           p.name.toLowerCase().includes(q) ||
           (p.brand || "").toLowerCase().includes(q) ||
-          (p.sku || "").toLowerCase().includes(q);
+          (p.sku || "").toLowerCase().includes(q) ||
+          (p.finishOptions || []).some((f) => f.name.toLowerCase().includes(q));
         if (!hit) return false;
       }
       if (activeSubId) {
@@ -349,9 +443,12 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       }
       return true;
     });
-    if (sort === "default") return rows;
-    return [...rows].sort((a, b) =>
-      String((a as any)[sort] || "").localeCompare(String((b as any)[sort] || "")));
+    // One card per colour so clients are not confused by multi-swatch products
+    const expanded = expandProductsByColour(rows);
+    if (sort === "default") return expanded;
+    return [...expanded].sort((a, b) =>
+      String((a as any)[sort] || "").localeCompare(String((b as any)[sort] || ""))
+    );
   }, [products, search, activeTopId, activeSubId, subCategories, sort]);
 
   /* progress: one choice per subcategory, or per top category when no subs */
@@ -391,30 +488,33 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       notify(accessRow?.reason || "This phase is locked until the previous phase is approved.", 4200);
       return;
     }
-    const pid = Number(p.id);
+    const pid = Number(p.baseProductId ?? p.id);
     const slot = slotKeyFor(p);
     const prevChosen = chosen;
     const prevLoose = looseIds;
     const prevMeta = selectionMeta;
+    const colour = picked || p.activeColour || selectionMeta[pid]?.colour || "";
 
-    if (slot && chosen[slot] === pid) {
-      // Already selected → treat as no-op (user should use Unselect)
-      notify(`${p.name} is already selected. Use Unselect to remove it.`);
+    // Same product already selected with the same colour → no-op
+    if (slot && chosen[slot] === pid && (selectionMeta[pid]?.colour || "") === colour) {
+      notify(`${p.name}${colour ? ` (${colour})` : ""} is already selected. Use Unselect to remove it.`);
       return;
     }
+    // Same product, different colour → fall through so colour is updated on the cart line
 
     if (slot) {
       setChosen({ ...chosen, [slot]: pid });
     } else {
-      if (looseIds.has(pid)) {
+      if (looseIds.has(pid) && (selectionMeta[pid]?.colour || "") === colour) {
         notify(`${p.name} is already selected`);
         return;
       }
       setLooseIds(new Set(looseIds).add(pid));
     }
 
-    const colour = picked || selectionMeta[pid]?.colour || p.activeColour || "";
-    const fin = p.finishOptions?.find((f) => f.name === colour);
+    const fin =
+      p.finishOptions?.find((f) => f.name === colour) ||
+      (p.finishOptions?.length === 1 ? p.finishOptions[0] : undefined);
     const priced = phasePricingMode(phase) !== "none";
     writes.current++;
     setAdding(pid);
@@ -468,7 +568,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       notify(accessRow?.reason || "This phase is locked.", 4200);
       return;
     }
-    const pid = Number(p.id);
+    const pid = Number(p.baseProductId ?? p.id);
     const meta = selectionMeta[pid];
     if (meta?.approved) {
       notify("This selection is approved and cannot be changed.");
@@ -521,7 +621,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
 
   async function changeQty(p: MarketProduct, quantity: number) {
     if (!projectId) return;
-    const pid = Number(p.id);
+    const pid = Number(p.baseProductId ?? p.id);
     const meta = selectionMeta[pid];
     if (!meta || meta.approved) {
       notify(meta?.approved ? "Approved selections cannot be edited." : "Select the product first.");
@@ -552,7 +652,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
 
   /** Changing colour on an already selected product saves it straight away. */
   async function changeColour(p: MarketProduct, colour: string) {
-    const pid = Number(p.id);
+    const pid = Number(p.baseProductId ?? p.id);
     const cur = selectionMeta[pid];
     if (!projectId || !cur || cur.approved) return;
     const fin = p.finishOptions?.find((f) => f.name === colour);
@@ -945,30 +1045,40 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {visibleProducts
                       .filter((p) => !p.subId || (p.catId === activeTopId && !p.subId))
-                      .map((p) => (
-                        <ProductCard
-                          key={p.id}
-                          product={{
-                            ...p,
-                            quantity: selectionMeta[Number(p.id)]?.quantity || 1,
-                            activeColour: selectionMeta[Number(p.id)]?.colour || p.activeColour,
-                            unit: p.unit || "ea",
-                          }}
-                          selected={
-                            p.subId
-                              ? chosen[`sub:${p.subId}`] === Number(p.id)
-                              : p.catId
-                                ? chosen[`cat:${p.catId}`] === Number(p.id)
-                                : looseIds.has(Number(p.id))
-                          }
-                          loading={adding === Number(p.id)}
-                          onSelect={(_, colour) => choose(p, colour)}
-                          onUnselect={() => unselect(p)}
-                          onQuantityChange={(prod, q) => changeQty(p, q)}
-                          onView={() => setDetailId(Number(p.id))}
-                          onColourChange={(_, colour) => changeColour(p, colour)}
-                        />
-                      ))}
+                      .map((p) => {
+                        const pid = Number(p.baseProductId ?? p.id);
+                        const meta = selectionMeta[pid];
+                        const productSelected =
+                          p.subId
+                            ? chosen[`sub:${p.subId}`] === pid
+                            : p.catId
+                              ? chosen[`cat:${p.catId}`] === pid
+                              : looseIds.has(pid);
+                        // Only highlight the colour card that matches the saved colour
+                        const colourMatch =
+                          !p.colourSplit ||
+                          !meta?.colour ||
+                          (p.activeColour || "").toLowerCase() === meta.colour.toLowerCase();
+                        const isSelected = productSelected && colourMatch;
+                        return (
+                          <ProductCard
+                            key={p.cardKey || String(p.id)}
+                            product={{
+                              ...p,
+                              quantity: meta?.quantity || 1,
+                              // Keep this card's colour — don't overwrite with another colour's selection
+                              activeColour: p.activeColour,
+                              unit: p.unit || "ea",
+                            }}
+                            selected={isSelected}
+                            loading={adding === pid}
+                            onSelect={(_, colour) => choose(p, colour || p.activeColour)}
+                            onUnselect={() => unselect(p)}
+                            onQuantityChange={(prod, q) => changeQty(p, q)}
+                            onView={() => setDetailId(pid)}
+                          />
+                        );
+                      })}
                   </div>
                 </div>
               )}
@@ -992,30 +1102,37 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                 </div>
               ) : (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {visibleProducts.map((p) => (
-                    <ProductCard
-                      key={p.id}
-                      product={{
-                        ...p,
-                        quantity: selectionMeta[Number(p.id)]?.quantity || 1,
-                            activeColour: selectionMeta[Number(p.id)]?.colour || p.activeColour,
-                        unit: (p as any).unit || "ea",
-                      }}
-                      selected={
-                        activeSubId
-                          ? chosen[`sub:${activeSubId}`] === Number(p.id)
-                          : p.catId
-                            ? chosen[`cat:${p.catId}`] === Number(p.id)
-                            : looseIds.has(Number(p.id))
-                      }
-                      loading={adding === Number(p.id)}
-                      onSelect={(_, colour) => choose(p, colour)}
-                      onUnselect={() => unselect(p)}
-                      onQuantityChange={(prod, q) => changeQty(p, q)}
-                      onView={() => setDetailId(Number(p.id))}
-                          onColourChange={(_, colour) => changeColour(p, colour)}
-                    />
-                  ))}
+                  {visibleProducts.map((p) => {
+                    const pid = Number(p.baseProductId ?? p.id);
+                    const meta = selectionMeta[pid];
+                    const productSelected = activeSubId
+                      ? chosen[`sub:${activeSubId}`] === pid
+                      : p.catId
+                        ? chosen[`cat:${p.catId}`] === pid
+                        : looseIds.has(pid);
+                    const colourMatch =
+                      !p.colourSplit ||
+                      !meta?.colour ||
+                      (p.activeColour || "").toLowerCase() === meta.colour.toLowerCase();
+                    const isSelected = productSelected && colourMatch;
+                    return (
+                      <ProductCard
+                        key={p.cardKey || String(p.id)}
+                        product={{
+                          ...p,
+                          quantity: meta?.quantity || 1,
+                          activeColour: p.activeColour,
+                          unit: (p as any).unit || "ea",
+                        }}
+                        selected={isSelected}
+                        loading={adding === pid}
+                        onSelect={(_, colour) => choose(p, colour || p.activeColour)}
+                        onUnselect={() => unselect(p)}
+                        onQuantityChange={(prod, q) => changeQty(p, q)}
+                        onView={() => setDetailId(pid)}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1023,7 +1140,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         </>
       )}
 
-      {/* Product detail sheet */}
+      {/* Product detail sheet — advanced colour / image division */}
       {detailId != null && (() => {
         const p = products.find((x) => Number(x.id) === detailId);
         if (!p) return null;
@@ -1032,13 +1149,58 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
           (!p.subId && p.catId && chosen[`cat:${p.catId}`] === Number(p.id)) ||
           looseIds.has(Number(p.id));
         const meta = selectionMeta[Number(p.id)];
+        const activeColour = meta?.colour || p.activeColour || p.finishOptions?.[0]?.name || "";
+        const finishes = p.finishOptions || [];
+        const activeFinish = finishes.find((f) => f.name === activeColour) || finishes[0] || null;
+
+        const imagesForColour = (colourName?: string): string[] => {
+          const key = (colourName || "").trim().toLowerCase();
+          const fin = key ? finishes.find((f) => f.name.toLowerCase() === key) : null;
+          const urls: string[] = [];
+          const push = (u?: string | null) => {
+            if (!u) return;
+            const m = mediaUrl(u);
+            if (m && !urls.includes(m)) urls.push(m);
+          };
+          if (fin) {
+            push(fin.image_url);
+            (fin.image_urls || []).forEach(push);
+          }
+          const imgs = (p.images || []) as { url: string; colour_label?: string; colour_finish?: number | null }[];
+          for (const im of imgs) {
+            if (!im?.url) continue;
+            const label = (im.colour_label || "").trim().toLowerCase();
+            if (fin) {
+              if (
+                (label && label === fin.name.toLowerCase()) ||
+                (im.colour_finish != null && fin.id != null && im.colour_finish === fin.id)
+              ) {
+                push(im.url);
+              }
+            }
+          }
+          if (urls.length === 0) {
+            push(p.imageUrl);
+            for (const im of imgs) {
+              if (im?.url && !im.colour_label && im.colour_finish == null) push(im.url);
+            }
+            if (urls.length === 0) {
+              for (const im of imgs) if (im?.url) push(im.url);
+            }
+          }
+          return urls;
+        };
+
+        const gallery = imagesForColour(activeColour);
+        const hero = gallery[0] || photoFor(p, activeColour) || p.imageUrl || "";
+
         return (
           <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-4 sm:items-center">
-            <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-2xl">
+            <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
               <div className="relative aspect-[16/10] bg-stone-100">
-                {p.imageUrl ? (
+                {hero ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={photoFor(p, meta?.colour || p.activeColour)} alt={p.name} className="h-full w-full object-cover" />
+                  <img src={hero} alt={p.name} className="h-full w-full object-cover" />
                 ) : null}
                 <button
                   type="button"
@@ -1047,8 +1209,31 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                 >
                   Close
                 </button>
+                {activeColour && (
+                  <span className="absolute bottom-3 left-3 rounded-full bg-black/55 px-3 py-1 text-xs font-medium text-white backdrop-blur-sm">
+                    {activeColour}
+                  </span>
+                )}
               </div>
-              <div className="space-y-3 p-5">
+
+              {gallery.length > 1 && (
+                <div className="flex gap-2 overflow-x-auto border-b border-stone-100 bg-stone-50 px-4 py-3">
+                  {gallery.map((url, i) => (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      key={url + i}
+                      src={url}
+                      alt=""
+                      className={cn(
+                        "h-14 w-14 shrink-0 rounded-lg object-cover border-2",
+                        i === 0 ? "border-stone-900" : "border-transparent opacity-70"
+                      )}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-4 p-5">
                 <div>
                   <h2 className="text-lg font-semibold text-stone-900">{p.name}</h2>
                   <p className="text-sm text-stone-500">
@@ -1056,21 +1241,112 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                   </p>
                 </div>
                 {p.specs?.[0] && <p className="text-sm text-stone-600">{p.specs[0]}</p>}
+                {p.description && <p className="text-sm text-stone-600">{p.description}</p>}
+
                 <div className="flex flex-wrap gap-2 text-xs">
                   <span className="rounded-full bg-stone-100 px-2.5 py-1 font-medium text-stone-700">
-                    {p.inclusion === "upgrade" ? "Upgrade" : "Included"}
+                    {(activeFinish?.effective_state || activeFinish?.state || p.inclusion) === "upgrade"
+                      ? "Upgrade"
+                      : "Included"}
                   </span>
-                  {p.upgradePrice != null && p.inclusion === "upgrade" && (
-                    <span className="rounded-full bg-orange-50 px-2.5 py-1 font-semibold text-orange-700">
-                      +{p.upgradePrice}
-                    </span>
-                  )}
+                  {activeFinish?.price_inc_gst != null &&
+                    (activeFinish.effective_state || activeFinish.state) === "upgrade" &&
+                    Number(activeFinish.price_inc_gst) > 0 && (
+                      <span className="rounded-full bg-orange-50 px-2.5 py-1 font-semibold text-orange-700">
+                        +{activeFinish.price_inc_gst}
+                      </span>
+                    )}
                   {isSel && (
                     <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">
                       Selected ×{meta?.quantity || 1}
                     </span>
                   )}
                 </div>
+
+                {finishes.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-stone-400">
+                        Colours &amp; finishes
+                      </h3>
+                      <span className="text-[11px] text-stone-400">
+                        {finishes.filter((f) => (f.effective_state || f.state) !== "unavailable").length} available
+                      </span>
+                    </div>
+                    <div
+                      className={cn(
+                        "grid gap-2",
+                        finishes.length <= 2 ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-3"
+                      )}
+                    >
+                      {finishes.map((f) => {
+                        const s = (f.effective_state || f.state || "unavailable") as string;
+                        const disabled = s === "unavailable";
+                        const isActive = f.name === activeColour;
+                        const preview = imagesForColour(f.name)[0] || f.image_url || null;
+                        return (
+                          <button
+                            key={String(f.id ?? f.name)}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => {
+                              if (disabled) return;
+                              changeColour(p, f.name);
+                            }}
+                            className={cn(
+                              "flex flex-col overflow-hidden rounded-xl border text-left transition",
+                              isActive
+                                ? "border-stone-900 bg-stone-900 text-white shadow-md"
+                                : "border-stone-200 bg-white hover:border-stone-400",
+                              disabled && "cursor-not-allowed opacity-40"
+                            )}
+                          >
+                            <div className="relative aspect-[5/3] bg-stone-100">
+                              {preview ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img src={mediaUrl(preview)} alt={f.name} className="h-full w-full object-cover" />
+                              ) : f.swatch ? (
+                                <div className="h-full w-full" style={{ background: f.swatch }} />
+                              ) : (
+                                <div className="flex h-full items-center justify-center text-[10px] text-stone-300">
+                                  No image
+                                </div>
+                              )}
+                              {f.swatch && (
+                                <span
+                                  className="absolute bottom-1.5 left-1.5 h-4 w-4 rounded-full border-2 border-white shadow"
+                                  style={{ background: f.swatch }}
+                                />
+                              )}
+                              {isActive && (
+                                <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-stone-900 shadow">
+                                  <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                                  </svg>
+                                </span>
+                              )}
+                            </div>
+                            <div className="px-2 py-1.5">
+                              <div className={cn("truncate text-xs font-medium", isActive ? "text-white" : "text-stone-800")}>
+                                {f.name}
+                              </div>
+                              <div className={cn("text-[10px]", isActive ? "text-white/70" : "text-stone-400")}>
+                                {s === "included"
+                                  ? "Included"
+                                  : s === "upgrade" && f.price_inc_gst != null && Number(f.price_inc_gst) > 0
+                                    ? `+${f.price_inc_gst}`
+                                    : s === "upgrade"
+                                      ? "Upgrade"
+                                      : "Unavailable"}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex gap-2 pt-1">
                   {isSel ? (
                     <button
@@ -1086,7 +1362,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                       onClick={() => { choose(p); setDetailId(null); }}
                       className="flex-1 rounded-xl bg-stone-900 py-2.5 text-sm font-semibold text-white"
                     >
-                      Select
+                      Select{activeColour ? ` · ${activeColour}` : ""}
                     </button>
                   )}
                 </div>
@@ -1098,3 +1374,4 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     </ClientLuxuryShell>
   );
 }
+
