@@ -1,7 +1,9 @@
 /**
- * ProductCard — client marketplace card.
- * - Click colour → image swaps to the photo tagged with that finish.
- * - Badge: "Included" or "+$200 upgrade".
+ * ProductCard — advanced client marketplace card.
+ * - Colour division: each finish has its own image set; switching colour swaps hero + thumbnails.
+ * - Multi-image gallery per colour with thumbnail strip.
+ * - Large visual colour swatches with live product preview thumbnails.
+ * - Badge: "Included" or "+$200 upgrade"; colour lump-sum chip when applicable.
  * - Optional quantity stepper (only when selected and onQuantityChange is given).
  */
 "use client";
@@ -77,6 +79,64 @@ type Props = {
   className?: string;
 };
 
+/** Collect all image URLs that belong to a given finish (or fall back to product gallery). */
+function imagesForFinish(
+  product: ProductCardData,
+  finish: FinishOption | null
+): string[] {
+  const urls: string[] = [];
+  const push = (u?: string | null) => {
+    if (!u) return;
+    const m = mediaUrl(u);
+    if (m && !urls.includes(m)) urls.push(m);
+  };
+
+  if (finish) {
+    push(finish.image_url);
+    (finish.image_urls || []).forEach(push);
+  }
+
+  const imgs = product.images || [];
+  for (const im of imgs) {
+    if (typeof im === "string") {
+      // Untagged images only used as fallback when finish has none
+      continue;
+    }
+    if (!im?.url) continue;
+    const label = (im.colour_label || "").trim().toLowerCase();
+    const finId = im.colour_finish ?? null;
+    if (finish) {
+      const nameMatch = label && label === finish.name.trim().toLowerCase();
+      const idMatch = finId != null && finish.id != null && finId === finish.id;
+      if (nameMatch || idMatch) push(im.url);
+    }
+  }
+
+  // Fallback: product-level images (untagged) when this finish has none
+  if (urls.length === 0) {
+    push(product.imageUrl);
+    for (const im of imgs) {
+      if (typeof im === "string") push(im);
+      else if (im?.url && !im.colour_label && im.colour_finish == null) push(im.url);
+    }
+    // Last resort: any image on the product
+    if (urls.length === 0) {
+      for (const im of imgs) {
+        if (typeof im === "string") push(im);
+        else if (im?.url) push(im.url);
+      }
+    }
+  }
+
+  return urls;
+}
+
+/** Best single preview thumb for a finish (for colour chips). */
+function previewForFinish(product: ProductCardData, finish: FinishOption): string | null {
+  const list = imagesForFinish(product, finish);
+  return list[0] || null;
+}
+
 export function ProductCard({
   product,
   onSelect,
@@ -90,6 +150,7 @@ export function ProductCard({
 }: Props) {
   const finishes = product.finishOptions || [];
   const [activeIdx, setActiveIdx] = useState(0);
+  const [imageIdx, setImageIdx] = useState(0);
 
   useEffect(() => {
     const byColour = product.activeColour
@@ -97,10 +158,12 @@ export function ProductCard({
       : -1;
     if (byColour >= 0) {
       setActiveIdx(byColour);
+      setImageIdx(0);
       return;
     }
     const confirmed = finishes.findIndex((f) => f.is_confirmed);
     setActiveIdx(confirmed >= 0 ? confirmed : 0);
+    setImageIdx(0);
   }, [product.id, product.activeColour]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const active = finishes[activeIdx] || null;
@@ -108,15 +171,17 @@ export function ProductCard({
   const price = active?.price_inc_gst ?? active?.unit_price ?? product.upgradePrice ?? null;
   const lump = active?.colour_lump_sum ?? null;
 
-  const heroUrl = useMemo(() => {
-    if (active?.image_url) return mediaUrl(active.image_url);
-    if (active?.image_urls?.[0]) return mediaUrl(active.image_urls[0]);
-    if (product.imageUrl) return mediaUrl(product.imageUrl);
-    const first = product.images?.[0];
-    if (typeof first === "string") return mediaUrl(first);
-    if (first && typeof first === "object" && first.url) return mediaUrl(first.url);
-    return null;
-  }, [active, product.imageUrl, product.images]);
+  const colourImages = useMemo(
+    () => imagesForFinish(product, active),
+    [product, active]
+  );
+
+  // Clamp image index when colour changes
+  useEffect(() => {
+    setImageIdx(0);
+  }, [activeIdx]);
+
+  const heroUrl = colourImages[imageIdx] || colourImages[0] || null;
 
   const badge = (() => {
     if (state === "included") {
@@ -131,6 +196,16 @@ export function ProductCard({
     return { text: "Unavailable", className: "bg-stone-100 text-stone-500" };
   })();
 
+  const selectColour = (i: number) => {
+    const f = finishes[i];
+    if (!f) return;
+    const s = (f.effective_state || f.state || "unavailable") as string;
+    if (s === "unavailable") return;
+    setActiveIdx(i);
+    setImageIdx(0);
+    onColourChange?.(product, f.name);
+  };
+
   return (
     <div
       className={cn(
@@ -139,7 +214,7 @@ export function ProductCard({
         className
       )}
     >
-      {/* Hero – swaps when colour is clicked */}
+      {/* ── Hero image (colour-aware, multi-image) ── */}
       <div
         className={cn("relative aspect-[4/3] bg-stone-100", onView && "cursor-pointer")}
         onClick={onView ? () => onView(product) : undefined}
@@ -148,14 +223,17 @@ export function ProductCard({
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={heroUrl}
-            alt={product.name}
+            alt={`${product.name}${active ? ` – ${active.name}` : ""}`}
             className="h-full w-full object-cover transition duration-300"
           />
         ) : (
-          <div className="flex h-full items-center justify-center text-stone-400 text-sm">
-            No image
+          <div className="flex h-full w-full items-center justify-center text-stone-300">
+            <svg className="h-12 w-12" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+            </svg>
           </div>
         )}
+
         <span
           className={cn(
             "absolute left-3 top-3 rounded-full px-2.5 py-1 text-xs font-medium shadow-sm",
@@ -169,54 +247,223 @@ export function ProductCard({
             Colour +{formatMoney(lump)}
           </span>
         )}
+
+        {/* Active colour name overlay */}
+        {active && (
+          <span className="absolute bottom-3 left-3 rounded-full bg-black/55 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm">
+            {active.name}
+          </span>
+        )}
+
+        {/* Multi-image dots / arrows when this colour has >1 photo */}
+        {colourImages.length > 1 && (
+          <>
+            <button
+              type="button"
+              aria-label="Previous image"
+              className="absolute left-2 top-1/2 z-10 -translate-y-1/2 rounded-full bg-white/90 p-1.5 text-stone-700 opacity-0 shadow transition group-hover:opacity-100 hover:bg-white"
+              onClick={(e) => {
+                e.stopPropagation();
+                setImageIdx((i) => (i - 1 + colourImages.length) % colourImages.length);
+              }}
+            >
+              <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              aria-label="Next image"
+              className="absolute right-2 top-1/2 z-10 -translate-y-1/2 rounded-full bg-white/90 p-1.5 text-stone-700 opacity-0 shadow transition group-hover:opacity-100 hover:bg-white"
+              onClick={(e) => {
+                e.stopPropagation();
+                setImageIdx((i) => (i + 1) % colourImages.length);
+              }}
+            >
+              <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+              </svg>
+            </button>
+            <div className="absolute bottom-3 right-3 flex gap-1">
+              {colourImages.map((_, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  aria-label={`Image ${i + 1}`}
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full transition",
+                    i === imageIdx ? "bg-white" : "bg-white/50 hover:bg-white/80"
+                  )}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setImageIdx(i);
+                  }}
+                />
+              ))}
+            </div>
+          </>
+        )}
       </div>
+
+      {/* Thumbnail strip for the active colour’s images */}
+      {colourImages.length > 1 && (
+        <div className="flex gap-1.5 overflow-x-auto border-b border-stone-100 bg-stone-50 px-3 py-2 scrollbar-thin">
+          {colourImages.map((url, i) => (
+            <button
+              key={url + i}
+              type="button"
+              onClick={() => setImageIdx(i)}
+              className={cn(
+                "h-12 w-12 shrink-0 overflow-hidden rounded-lg border-2 transition",
+                i === imageIdx
+                  ? "border-stone-900 ring-1 ring-stone-900/20"
+                  : "border-transparent opacity-70 hover:opacity-100"
+              )}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={url} alt="" className="h-full w-full object-cover" />
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="flex flex-1 flex-col gap-3 p-4">
         <div>
-          <h3 className="font-semibold text-stone-900 leading-snug">{product.name}</h3>
+          <h3 className="font-semibold leading-snug text-stone-900">{product.name}</h3>
+          {(product.brand || product.sku) && (
+            <p className="mt-0.5 text-xs text-stone-400">
+              {[product.brand, product.sku].filter(Boolean).join(" · ")}
+            </p>
+          )}
           {product.description && (
             <p className="mt-1 line-clamp-2 text-sm text-stone-500">{product.description}</p>
           )}
         </div>
 
-        {/* Colour / finish chips – click to change image + price */}
-        {finishes.length > 0 && (
+        {/* Single-colour card (marketplace splits multi-colour products into separate cards) */}
+        {finishes.length === 1 && active && (
+          <div className="flex items-center gap-2.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5">
+            {active.swatch ? (
+              <span
+                className="h-7 w-7 shrink-0 rounded-full border-2 border-white shadow ring-1 ring-stone-200"
+                style={{ background: active.swatch }}
+              />
+            ) : (
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-stone-200 text-[10px] font-medium text-stone-500">
+                C
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-semibold text-stone-900">{active.name}</div>
+              <div className="text-[11px] text-stone-500">
+                {state === "included"
+                  ? "Included in package"
+                  : state === "upgrade" && price != null && Number(price) > 0
+                    ? `Upgrade · +${formatMoney(price)}`
+                    : state === "upgrade"
+                      ? "Upgrade option"
+                      : "Unavailable"}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Multi-colour picker (only when this card still holds several finishes) */}
+        {finishes.length > 1 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-stone-400">
+                Colours &amp; finishes
+              </span>
+              <span className="text-[11px] tabular-nums text-stone-400">
+                {finishes.filter((f) => (f.effective_state || f.state) !== "unavailable").length}
+                {" / "}
+                {finishes.length} available
+              </span>
+            </div>
+            <div
+              className={cn(
+                "grid gap-2",
+                finishes.length === 2 ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-3"
+              )}
+            >
+              {finishes.map((f, i) => {
+                const s = (f.effective_state || f.state || "unavailable") as string;
+                const disabled = s === "unavailable";
+                const isActive = i === activeIdx;
+                const preview = previewForFinish(product, f);
+                return (
+                  <button
+                    key={String(f.id ?? f.name ?? i)}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => selectColour(i)}
+                    title={`${f.name} – ${s}`}
+                    className={cn(
+                      "group/chip relative flex flex-col overflow-hidden rounded-xl border text-left transition",
+                      isActive
+                        ? "border-stone-900 bg-stone-900 text-white shadow-md"
+                        : "border-stone-200 bg-white text-stone-700 hover:border-stone-400",
+                      disabled && "cursor-not-allowed opacity-40"
+                    )}
+                  >
+                    <div className="relative aspect-[5/3] w-full bg-stone-100">
+                      {preview ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={preview} alt={f.name} className="h-full w-full object-cover" />
+                      ) : f.swatch ? (
+                        <div className="h-full w-full" style={{ background: f.swatch }} />
+                      ) : (
+                        <div className="flex h-full items-center justify-center text-stone-300">
+                          <span className="text-[10px]">No image</span>
+                        </div>
+                      )}
+                      {f.swatch && (
+                        <span
+                          className="absolute bottom-1.5 left-1.5 h-4 w-4 rounded-full border-2 border-white shadow"
+                          style={{ background: f.swatch }}
+                        />
+                      )}
+                      {isActive && (
+                        <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-stone-900 shadow">
+                          <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                          </svg>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-col gap-0.5 px-2 py-1.5">
+                      <span className={cn("truncate text-xs font-medium", isActive ? "text-white" : "text-stone-800")}>
+                        {f.name}
+                      </span>
+                      <span className={cn("text-[10px]", isActive ? "text-white/70" : "text-stone-400")}>
+                        {s === "included"
+                          ? "Included"
+                          : s === "upgrade" && f.price_inc_gst != null && Number(f.price_inc_gst) > 0
+                            ? `+${formatMoney(f.price_inc_gst)}`
+                            : s === "upgrade"
+                              ? "Upgrade"
+                              : "Unavailable"}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Legacy simple chips when no finishOptions but finishes string list exists */}
+        {finishes.length === 0 && (product.finishes || []).length > 0 && (
           <div className="flex flex-wrap gap-2">
-            {finishes.map((f, i) => {
-              const s = (f.effective_state || f.state || "unavailable") as string;
-              const disabled = s === "unavailable";
-              const isActive = i === activeIdx;
-              return (
-                <button
-                  key={String(f.id ?? f.name ?? i)}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => {
-                    setActiveIdx(i);
-                    onColourChange?.(product, f.name);
-                  }}
-                  title={`${f.name} – ${s}`}
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition",
-                    isActive
-                      ? "border-stone-900 bg-stone-900 text-white"
-                      : "border-stone-200 bg-white text-stone-700 hover:border-stone-400",
-                    disabled && "cursor-not-allowed opacity-40"
-                  )}
-                >
-                  {f.swatch ? (
-                    <span
-                      className="h-3 w-3 shrink-0 rounded-full border border-black/10"
-                      style={{ background: f.swatch }}
-                    />
-                  ) : null}
-                  <span>{f.name}</span>
-                  {s === "upgrade" && f.price_inc_gst != null && Number(f.price_inc_gst) > 0 && (
-                    <span className="opacity-80">+{formatMoney(f.price_inc_gst)}</span>
-                  )}
-                </button>
-              );
-            })}
+            {(product.finishes || []).map((name, i) => (
+              <span
+                key={name + i}
+                className="rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs text-stone-600"
+              >
+                {name}
+              </span>
+            ))}
           </div>
         )}
 
@@ -228,7 +475,7 @@ export function ProductCard({
                 ? formatMoney(price)
                 : "—"}
             {product.unit && state !== "included" && (
-              <span className="text-stone-400 font-normal"> / {product.unit}</span>
+              <span className="font-normal text-stone-400"> / {product.unit}</span>
             )}
           </div>
 
