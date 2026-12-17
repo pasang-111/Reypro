@@ -2021,18 +2021,31 @@ class CatalogProductSerializer(_ProjectsCatalogProductSerializer):
         fields = list(_ProjectsCatalogProductSerializer.Meta.fields) + ["image"]
 
 
+from apps.projects.product_sync import sync_product_colours_and_matrix
+
 class CatalogProductViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated, IsSiteSupervisor]
-    serializer_class = CatalogProductSerializer
-    queryset = (
-        CatalogProduct.objects.filter(is_active=True)
-        .select_related("selection_category", "subcategory")
-        .prefetch_related("gallery_images", "projects")
-    )
-    parser_classes = [parsers.JSONParser, parsers.MultiPartParser, parsers.FormParser]
-    # Selection Studio needs the WHOLE catalogue in one go (it filters client-side);
-    # the default 25-per-page pagination silently hid every product after the 25th.
-    pagination_class = None
+    """
+    /api/supervisor/catalog-products/
+    """
+    serializer_class = CatalogProductSerializer  # the local subclass already in this file
+    # ... keep your existing queryset / get_queryset / permission_classes ...
+
+    def perform_create(self, serializer):
+        product = serializer.save()
+        colours = list(getattr(product, "colour_options", None) or [])
+        # Also accept colours from the request body if the serializer did not map them
+        if not colours and isinstance(self.request.data, dict):
+            colours = list(self.request.data.get("colour_options") or [])
+        sync_product_colours_and_matrix(product, colours, None)
+
+    def perform_update(self, serializer):
+        product = serializer.save()
+        colours = list(getattr(product, "colour_options", None) or [])
+        if not colours and isinstance(self.request.data, dict):
+            colours = list(self.request.data.get("colour_options") or [])
+        sync_product_colours_and_matrix(product, colours, None)
+
+    # keep your existing @action colour-finishes here
 
     @action(detail=False, methods=["get"], url_path="colour-finishes")
     def colour_finishes(self, request):
