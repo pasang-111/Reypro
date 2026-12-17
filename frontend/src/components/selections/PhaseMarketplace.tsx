@@ -250,14 +250,18 @@ function expandProductsByColour(
         p.imageUrl;
 
       // Gallery only for this colour when split
+      const finishId =
+        fin && typeof fin === "object" && "id" in fin && (fin as { id?: number | null }).id != null
+          ? Number((fin as { id?: number | null }).id)
+          : null;
       const images = !fin
         ? p.images
         : (p.images || []).filter((im) => {
             if (typeof im === "string") return true;
             const label = (im.colour_label || "").trim().toLowerCase();
-            const finId = im.colour_finish ?? null;
-            if (!label && finId == null) return true;
-            if (fin.id != null && finId === fin.id) return true;
+            const imgFinishId = im.colour_finish ?? null;
+            if (!label && imgFinishId == null) return true;
+            if (finishId != null && imgFinishId === finishId) return true;
             if (label && colourName && label === colourName.toLowerCase()) return true;
             return false;
           });
