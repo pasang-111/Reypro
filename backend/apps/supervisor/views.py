@@ -2027,25 +2027,20 @@ class CatalogProductViewSet(viewsets.ModelViewSet):
     """
     /api/supervisor/catalog-products/
     """
-    serializer_class = CatalogProductSerializer  # the local subclass already in this file
-    # ... keep your existing queryset / get_queryset / permission_classes ...
+    serializer_class = CatalogProductSerializer
+    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    parser_classes = [parsers.MultiPartParser, parsers.FormParser, parsers.JSONParser]
+    queryset = (
+        CatalogProduct.objects.filter(is_active=True)
+        .select_related("selection_category", "subcategory")
+        .prefetch_related("gallery_images", "projects")
+    )
 
-    def perform_create(self, serializer):
-        product = serializer.save()
+    @staticmethod
+    def _sync_colours(product):
+        """Keep ColourFinish / variants / package availability in step with the product's colours."""
         colours = list(getattr(product, "colour_options", None) or [])
-        # Also accept colours from the request body if the serializer did not map them
-        if not colours and isinstance(self.request.data, dict):
-            colours = list(self.request.data.get("colour_options") or [])
         sync_product_colours_and_matrix(product, colours, None)
-
-    def perform_update(self, serializer):
-        product = serializer.save()
-        colours = list(getattr(product, "colour_options", None) or [])
-        if not colours and isinstance(self.request.data, dict):
-            colours = list(self.request.data.get("colour_options") or [])
-        sync_product_colours_and_matrix(product, colours, None)
-
-    # keep your existing @action colour-finishes here
 
     @action(detail=False, methods=["get"], url_path="colour-finishes")
     def colour_finishes(self, request):
@@ -2082,7 +2077,7 @@ class CatalogProductViewSet(viewsets.ModelViewSet):
         from apps.projects.phase_utils import phase_filter_values
 
         qs = super().get_queryset()
-        if self.request.query_params.get("include_inactive") in ("1", "true", "yes"):
+        if self.action != "list" or self.request.query_params.get("include_inactive") in ("1", "true", "yes"):
             qs = (
                 CatalogProduct.objects.all()
                 .select_related("selection_category", "subcategory")
@@ -2111,29 +2106,24 @@ class CatalogProductViewSet(viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
-        from apps.projects.phase_utils import storage_phase, normalize_phase
+        from apps.projects.phase_utils import storage_phase
 
         phase = serializer.validated_data.get("phase")
-        if phase:
-            # store canonical when possible; keep legacy-compatible storage
-            serializer.save(phase=storage_phase(phase))
-        else:
-            serializer.save()
+        # store canonical when possible; keep legacy-compatible storage
+        product = serializer.save(phase=storage_phase(phase)) if phase else serializer.save()
+        self._sync_colours(product)
 
     def perform_update(self, serializer):
         from apps.projects.phase_utils import storage_phase
 
         phase = serializer.validated_data.get("phase")
-        if phase:
-            serializer.save(phase=storage_phase(phase))
-        else:
-            serializer.save()
+        product = serializer.save(phase=storage_phase(phase)) if phase else serializer.save()
+        self._sync_colours(product)
 
     def get_serializer_context(self):
         ctx = super().get_serializer_context()
         ctx["request"] = self.request
         return ctx
-
 
 class ProjectSelectionBulkView(APIView):
     """POST /api/supervisor/projects/{pk}/selections/bulk/ — submit cart lines from Selection Studio."""
