@@ -344,7 +344,8 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
   const [selectionMeta, setSelectionMeta] = useState<
     Record<number, { selectionId: number; quantity: number; colour?: string; approved?: boolean }>
   >({});
-  const [adding, setAdding] = useState<number | null>(null);
+  /** Card key currently saving (colour-split aware) — not product id alone */
+  const [adding, setAdding] = useState<string | null>(null);
   const [onlyTodo, setOnlyTodo] = useState(false);
   const [sort, setSort] = useState("default");
   const [detailId, setDetailId] = useState<number | null>(null);
@@ -510,6 +511,47 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     );
   }, [products, search, activeTopId, activeSubId, subCategories, sort, phase]);
 
+  /** Group colour cards under their parent product for organised subcategory listings */
+  const productGroups = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        baseId: number;
+        name: string;
+        brand: string;
+        sku: string;
+        cards: MarketProduct[];
+      }
+    >();
+    for (const p of visibleProducts) {
+      const baseId = Number(p.baseProductId ?? p.id);
+      let g = map.get(baseId);
+      if (!g) {
+        g = {
+          baseId,
+          name: p.name,
+          brand: p.brand || "",
+          sku: p.sku || "",
+          cards: [],
+        };
+        map.set(baseId, g);
+      }
+      g.cards.push(p);
+    }
+    const groups = Array.from(map.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
+    );
+    for (const g of groups) {
+      g.cards.sort((a, b) =>
+        (a.activeColour || "").localeCompare(b.activeColour || "", undefined, {
+          sensitivity: "base",
+        })
+      );
+    }
+    return groups;
+  }, [visibleProducts]);
+
+
   /* progress: one choice per subcategory, or per top category when no subs */
   const selectionSlots = useMemo(() => {
     const slots = new Set<string>();
@@ -581,7 +623,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       (p.finishOptions?.length === 1 ? p.finishOptions[0] : undefined);
     const priced = phasePricingMode(phase) !== "none";
     writes.current++;
-    setAdding(pid);
+    setAdding(p.cardKey || String(pid));
     try {
       const res = await apiFetch<any>(`/api/client/projects/${projectId}/cart/add/`, {
         method: "POST",
@@ -658,7 +700,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     setSelectionMeta(nextMeta);
 
     writes.current++;
-    setAdding(pid);
+    setAdding(p.cardKey || String(pid));
     try {
       await apiFetch(`/api/client/projects/${projectId}/selections/`, {
         method: "DELETE",
@@ -693,7 +735,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     }
     const q = Math.max(1, Number(quantity) || 1);
     setSelectionMeta({ ...selectionMeta, [pid]: { ...meta, quantity: q } });
-    setAdding(pid);
+    setAdding(p.cardKey || String(pid));
     try {
       await apiFetch(`/api/client/projects/${projectId}/selections/`, {
         method: "PATCH",
@@ -903,7 +945,14 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium text-stone-900">{prod.name}</div>
                     <div className="truncate text-[11px] text-stone-500">
-                      {[prod.catLabel || prod.subLabel, m.colour].filter(Boolean).join(" · ") || "Selected"}
+                      {(() => {
+                        const cat = prod.catLabel || "";
+                        const sub = prod.subLabel || "";
+                        const place = cat && sub && cat.toLowerCase() !== sub.toLowerCase()
+                          ? `${cat} · ${sub}`
+                          : cat || sub;
+                        return [place, m.colour].filter(Boolean).join(" · ") || "Selected";
+                      })()}
                       {m.approved ? " · Approved" : ""}
                     </div>
                   </div>
@@ -1101,14 +1150,14 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
               ) : null}
 
               {/* Products attached directly to the top category (no subcategory) */}
-              {visibleProducts.filter((p) => !p.subId || p.catId === activeTopId).length > 0 && (
+              {visibleProducts.filter((p) => !p.subId && p.catId === activeTopId).length > 0 && (
                 <div>
                   <h3 className="mb-3 text-sm font-medium text-stone-600">
                     Products in {activeTop?.label}
                   </h3>
-                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 items-stretch">
                     {visibleProducts
-                      .filter((p) => !p.subId || (p.catId === activeTopId && !p.subId))
+                      .filter((p) => !p.subId && p.catId === activeTopId)
                       .map((p) => {
                         const pid = Number(p.baseProductId ?? p.id);
                         const meta = selectionMeta[pid];
@@ -1127,15 +1176,15 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                         return (
                           <ProductCard
                             key={p.cardKey || String(p.id)}
+                            className="h-full"
                             product={{
                               ...p,
                               quantity: meta?.quantity || 1,
-                              // Keep this card's colour — don't overwrite with another colour's selection
                               activeColour: p.activeColour,
                               unit: p.unit || "ea",
                             }}
                             selected={isSelected}
-                            loading={adding === pid}
+                            loading={adding === (p.cardKey || String(pid))}
                             onSelect={(_, colour) => choose(p, colour || p.activeColour)}
                             onUnselect={() => unselect(p)}
                             onQuantityChange={(prod, q) => changeQty(p, q)}
@@ -1158,46 +1207,76 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
 
           {/* ========== LEVEL 2: Products of selected subcategory ========== */}
           {activeSubId && (
-            <div>
+            <div className="space-y-8">
               {visibleProducts.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
                   No products in this group
                   {search ? " matching your search" : ""}.
                 </div>
               ) : (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {visibleProducts.map((p) => {
-                    const pid = Number(p.baseProductId ?? p.id);
-                    const meta = selectionMeta[pid];
-                    const productSelected = activeSubId
-                      ? chosen[`sub:${activeSubId}`] === pid
-                      : p.catId
-                        ? chosen[`cat:${p.catId}`] === pid
-                        : looseIds.has(pid);
-                    const colourMatch =
-                      !p.colourSplit ||
-                      !meta?.colour ||
-                      (p.activeColour || "").toLowerCase() === meta.colour.toLowerCase();
-                    const isSelected = productSelected && colourMatch;
-                    return (
-                      <ProductCard
-                        key={p.cardKey || String(p.id)}
-                        product={{
-                          ...p,
-                          quantity: meta?.quantity || 1,
-                          activeColour: p.activeColour,
-                          unit: (p as any).unit || "ea",
-                        }}
-                        selected={isSelected}
-                        loading={adding === pid}
-                        onSelect={(_, colour) => choose(p, colour || p.activeColour)}
-                        onUnselect={() => unselect(p)}
-                        onQuantityChange={(prod, q) => changeQty(p, q)}
-                        onView={() => setDetailId(pid)}
-                      />
-                    );
-                  })}
-                </div>
+                productGroups.map((group) => {
+                  const meta = selectionMeta[group.baseId];
+                  const productSelected = chosen[`sub:${activeSubId}`] === group.baseId;
+                  const selectedColour = meta?.colour || "";
+                  return (
+                    <section
+                      key={group.baseId}
+                      className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm"
+                    >
+                      {/* Product header — groups its colour cards */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-stone-50 px-4 py-3">
+                        <div className="min-w-0">
+                          <h3 className="truncate text-base font-semibold text-stone-900">
+                            {group.name}
+                          </h3>
+                          <p className="truncate text-xs text-stone-500">
+                            {[group.brand, group.sku].filter(Boolean).join(" · ") || "Catalogue product"}
+                            {" · "}
+                            {group.cards.length} colour{group.cards.length === 1 ? "" : "s"}
+                          </p>
+                        </div>
+                        {productSelected && selectedColour ? (
+                          <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                            Selected · {selectedColour}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-stone-100 px-2.5 py-1 text-[11px] font-medium text-stone-500">
+                            Choose a colour
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 items-stretch">
+                        {group.cards.map((p) => {
+                          const pid = group.baseId;
+                          const colourMatch =
+                            !p.colourSplit ||
+                            !selectedColour ||
+                            (p.activeColour || "").toLowerCase() === selectedColour.toLowerCase();
+                          const isSelected = productSelected && colourMatch;
+                          return (
+                            <ProductCard
+                              key={p.cardKey || `${pid}::${p.activeColour || ""}`}
+                              className="h-full"
+                              product={{
+                                ...p,
+                                quantity: meta?.quantity || 1,
+                                activeColour: p.activeColour,
+                                unit: (p as any).unit || "ea",
+                              }}
+                              selected={isSelected}
+                              loading={adding === (p.cardKey || String(pid))}
+                              onSelect={(_, colour) => choose(p, colour || p.activeColour)}
+                              onUnselect={() => unselect(p)}
+                              onQuantityChange={(prod, q) => changeQty(p, q)}
+                              onView={() => setDetailId(pid)}
+                            />
+                          );
+                        })}
+                      </div>
+                    </section>
+                  );
+                })
               )}
             </div>
           )}
@@ -1301,7 +1380,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
                 <div>
                   <h2 className="text-lg font-semibold text-stone-900">{p.name}</h2>
                   <p className="text-sm text-stone-500">
-                    {[p.brand, p.sku, p.catLabel, p.subLabel].filter(Boolean).join(" · ")}
+                    {[p.brand, p.sku, p.catLabel, p.subLabel && p.subLabel.toLowerCase() !== (p.catLabel || "").toLowerCase() ? p.subLabel : null].filter(Boolean).join(" · ")}
                   </p>
                 </div>
                 {p.specs?.[0] && <p className="text-sm text-stone-600">{p.specs[0]}</p>}
