@@ -80,7 +80,7 @@ type Props = {
 };
 
 /** Collect all image URLs that belong to a given finish (or fall back to product gallery). */
-function imagesForFinish(
+export function imagesForFinish(
   product: ProductCardData,
   finish: FinishOption | null
 ): string[] {
