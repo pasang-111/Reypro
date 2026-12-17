@@ -509,6 +509,20 @@ export function ProductCatalogAdmin() {
     setError(null);
 
     try {
+      // Merge image-tagged finishes into colour_options so catalogue colours stay complete
+      const colourNames = [...colours];
+      const seen = new Set(colourNames.map((c) => c.toLowerCase()));
+      for (const url of imageUrls) {
+        const tag = imageTags[url];
+        const finishId = tag?.finish === "" || tag?.finish == null ? null : Number(tag.finish);
+        const finish = finishId ? finishList.find((f) => f.id === finishId) : undefined;
+        const name = finish?.name || tag?.label || "";
+        if (name && !seen.has(name.toLowerCase())) {
+          colourNames.push(name);
+          seen.add(name.toLowerCase());
+        }
+      }
+
       const payload: Record<string, unknown> = {
         name: form.name.trim(),
         description: form.description.trim(),
@@ -522,7 +536,7 @@ export function ProductCatalogAdmin() {
         is_active: form.is_active,
         is_upgrade: form.is_upgrade,
         project_ids: form.project_ids,
-        colour_options: colours,
+        colour_options: colourNames,
         image_url: imageUrls[0] || "",
         images: imageUrls.map((url, i) => {
           // The photo is tied to the real colour/finish chosen for it - never guessed from position.
@@ -1000,14 +1014,57 @@ export function ProductCatalogAdmin() {
           <Field
             label="Colour options"
             className="sm:col-span-2"
-            hint="Type a colour and press Enter"
+            hint="Pick a catalogue colour/finish or type a name and press Enter. These drive client colour cards and the price matrix variants."
           >
             <ChipInput
               chips={colours}
               onChange={setColours}
               placeholder="e.g. Surfmist, Monument"
-              suggestions={COLOUR_SUGGESTIONS}
+              suggestions={[
+                ...finishList.map((f) => f.name),
+                ...COLOUR_SUGGESTIONS,
+              ].filter((v, i, a) => v && a.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i)}
             />
+            {finishList.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <span className="w-full text-[10px] font-medium uppercase tracking-wide text-stone-400">
+                  From colour catalogue
+                </span>
+                {finishList.slice(0, 24).map((f) => {
+                  const on = colours.some((c) => c.toLowerCase() === f.name.toLowerCase());
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        if (on) {
+                          setColours((prev) => prev.filter((c) => c.toLowerCase() !== f.name.toLowerCase()));
+                        } else {
+                          setColours((prev) => [...prev, f.name]);
+                        }
+                      }}
+                      className={
+                        on
+                          ? "inline-flex items-center gap-1 rounded-full border border-stone-900 bg-stone-900 px-2.5 py-1 text-[11px] font-medium text-white"
+                          : "inline-flex items-center gap-1 rounded-full border border-stone-200 bg-white px-2.5 py-1 text-[11px] text-stone-700 hover:border-stone-400"
+                      }
+                      title={f.group ? `${f.group} · ${f.name}` : f.name}
+                    >
+                      {f.swatch ? (
+                        <span
+                          className="h-3 w-3 rounded-full border border-black/10"
+                          style={{ background: f.swatch }}
+                        />
+                      ) : null}
+                      {f.name}
+                    </button>
+                  );
+                })}
+                {finishList.length > 24 && (
+                  <span className="text-[11px] text-stone-400">+{finishList.length - 24} more via typeahead</span>
+                )}
+              </div>
+            )}
           </Field>
 
           <div className="sm:col-span-2 flex flex-wrap gap-6">
