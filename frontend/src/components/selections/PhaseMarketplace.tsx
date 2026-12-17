@@ -62,6 +62,14 @@ type MarketProduct = ProductCardData & {
   subId: number | null;
   subLabel: string;
   catLabel: string;
+  /** Legacy string list of finish names (derived from finishOptions / colour_options) */
+  finishes?: string[];
+  activeColour?: string;
+  colourUpgrade?: number;
+  sku?: string;
+  specs?: string[];
+  categoryLabel?: string;
+  variant_id?: number | null;
 };
 
 /** Photo tagged with this colour, else the main photo. */
