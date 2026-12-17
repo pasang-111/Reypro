@@ -209,7 +209,7 @@ export function ProductCard({
   return (
     <div
       className={cn(
-        "group relative flex flex-col overflow-hidden rounded-2xl border bg-white shadow-sm transition",
+        "group relative flex h-full min-h-[22rem] flex-col overflow-hidden rounded-2xl border bg-white shadow-sm transition",
         selected ? "border-amber-400 ring-2 ring-amber-200" : "border-stone-200 hover:border-stone-300",
         className
       )}
@@ -336,7 +336,7 @@ export function ProductCard({
             </p>
           )}
           {product.description && (
-            <p className="mt-1 line-clamp-2 text-sm text-stone-500">{product.description}</p>
+            <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-sm text-stone-500">{product.description || " "}</p>
           )}
         </div>
 
