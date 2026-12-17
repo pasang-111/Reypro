@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { ProductCard, type ProductCardData } from "@/components/selections/ProductCard";
+import type { ProductCardData } from "@/components/selections/ProductCard";
+import { MarketCard, ProductDetail, finishInfo } from "@/components/client/marketplace/MarketCard";
 import { apiFetch, cn, mediaUrl, peekCache, storeCache } from "@/lib/api";
 import { roleForPath } from "@/lib/auth-storage";
 import { CART_EVENT } from "@/components/client/CartButton";
 import {
-  SELECTION_PHASE_META,
   phasePricingMode,
   type SelectionPhase,
 } from "@/lib/stages";
@@ -181,147 +181,21 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
   };
 }
 
-/**
- * Mirror every catalogue colour/finish as its own marketplace card.
- *
- * Pricing rules (from package matrix / backend annotate_catalog_rows):
- * - SOF (phasePricingMode = "none"): every colour is Included and free.
- * - Internal (package_priced): each colour uses matrix state
- *   included | upgrade | unavailable with the matrix unit price / lump sum.
- *
- * Unavailable colours still appear (greyed) so the client sees the full
- * catalogue range for that product — they just cannot select them.
- */
-function expandProductsByColour(
-  products: MarketProduct[],
-  phase: SelectionPhase
-): MarketProduct[] {
-  const sofFree = phasePricingMode(phase) === "none";
-  const out: MarketProduct[] = [];
-
-  for (const p of products) {
-    // Prefer API finish_options (catalogue + matrix). Fall back to legacy names.
-    const opts =
-      (p.finishOptions && p.finishOptions.length > 0
-        ? p.finishOptions
-        : (p.finishes || []).map((name) => ({
-            name,
-            state: sofFree ? "included" : p.inclusion || "included",
-            effective_state: sofFree ? "included" : p.inclusion || "included",
-            price_inc_gst: sofFree ? 0 : p.upgradePrice ?? null,
-            unit_price: sofFree ? 0 : p.upgradePrice ?? null,
-            colour_lump_sum: sofFree ? 0 : p.colourUpgrade ?? null,
-            variant_id: p.variant_id ?? null,
-            image_url: photoFor(p, name) || p.imageUrl,
-            swatch: "",
-          }))) || [];
-
-    const makeCard = (
-      fin: (typeof opts)[number] | null,
-      split: boolean
-    ): MarketProduct => {
-      // SOF: always free / included regardless of matrix noise
-      let state = (
-        sofFree
-          ? "included"
-          : (fin?.effective_state || fin?.state || p.inclusion || "included")
-      ) as "included" | "upgrade" | "unavailable";
-      if (sofFree) state = "included";
-
-      const rawPrice = sofFree
-        ? null
-        : fin?.price_inc_gst ?? fin?.unit_price ?? p.upgradePrice ?? null;
-      const price =
-        state === "upgrade" && rawPrice != null && Number(rawPrice) > 0
-          ? Number(rawPrice)
-          : undefined;
-
-      const lump =
-        sofFree
-          ? undefined
-          : fin?.colour_lump_sum != null && Number(fin.colour_lump_sum) > 0
-            ? Number(fin.colour_lump_sum)
-            : undefined;
-
-      const colourName = fin?.name || p.activeColour;
-      const colourImg =
-        (fin as any)?.image_url ||
-        photoFor(p, colourName) ||
-        p.imageUrl;
-
-      // Gallery only for this colour when split
-      const finishId =
-        fin && typeof fin === "object" && "id" in fin && (fin as { id?: number | null }).id != null
-          ? Number((fin as { id?: number | null }).id)
-          : null;
-      const images = !fin
-        ? p.images
-        : (p.images || []).filter((im) => {
-            if (typeof im === "string") return true;
-            const label = (im.colour_label || "").trim().toLowerCase();
-            const imgFinishId = im.colour_finish ?? null;
-            if (!label && imgFinishId == null) return true;
-            if (finishId != null && imgFinishId === finishId) return true;
-            if (label && colourName && label === colourName.toLowerCase()) return true;
-            return false;
-          });
-
-      // Single-finish option list so ProductCard shows the colour strip, not a multi picker
-      const singleFinish = fin
-        ? [
-            {
-              ...fin,
-              state,
-              effective_state: state,
-              price_inc_gst: sofFree ? 0 : fin.price_inc_gst ?? fin.unit_price ?? null,
-              unit_price: sofFree ? 0 : fin.unit_price ?? fin.price_inc_gst ?? null,
-              colour_lump_sum: sofFree ? 0 : fin.colour_lump_sum ?? null,
-            },
-          ]
-        : p.finishOptions;
-
-      return {
-        ...p,
-        id: p.id,
-        baseProductId: Number(p.baseProductId ?? p.id),
-        cardKey: fin ? `${p.id}::${fin.name}` : String(p.id),
-        colourSplit: split,
-        name: p.name,
-        activeColour: colourName,
-        finishOptions: singleFinish,
-        finishes: fin ? [fin.name] : p.finishes,
-        inclusion: state,
-        upgradePrice: price,
-        variant_id: fin?.variant_id ?? p.variant_id ?? null,
-        imageUrl: colourImg,
-        images,
-        colourUpgrade: lump,
-      };
-    };
-
-    if (opts.length === 0) {
-      // Product with no colour variants — still one card (SOF free / Internal matrix on product)
-      out.push(
-        makeCard(null, false)
-      );
-      continue;
-    }
-
-    if (opts.length === 1) {
-      out.push(makeCard(opts[0], true));
-      continue;
-    }
-
-    // Multiple colours from catalogue → one card each (including unavailable)
-    for (const fin of opts) {
-      out.push(makeCard(fin, true));
-    }
-  }
-  return out;
+/** The product priced for one colour, ready to save. */
+function withColour(p: MarketProduct, colour: string, sofFree: boolean): MarketProduct {
+  const { fin, state, price } = finishInfo(p, colour, sofFree);
+  return {
+    ...p,
+    activeColour: colour,
+    inclusion: state as MarketProduct["inclusion"],
+    upgradePrice: price || undefined,
+    variant_id: fin?.variant_id ?? p.variant_id ?? null,
+  };
 }
 
+const PHASE_TITLE: Record<SelectionPhase, string> = { sof: "Exterior", internal: "Interior" };
+
 export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
-  const meta = SELECTION_PHASE_META[phase];
   const [projectId, setProjectId] = useState<number | null>(null);
   const [access, setAccess] = useState<PhaseAccessRow[]>([]);
   const [products, setProducts] = useState<MarketProduct[]>([]);
@@ -349,6 +223,8 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
   const [onlyTodo, setOnlyTodo] = useState(false);
   const [sort, setSort] = useState("default");
   const [detailId, setDetailId] = useState<number | null>(null);
+  const [detailColour, setDetailColour] = useState("");
+  const closeDetail = useCallback(() => setDetailId(null), []);
 
   function notify(msg: string, ms = 2600) {
     setToast(msg);
@@ -479,79 +355,6 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
   const activeTop = topCategories.find((c) => c.id === activeTopId) || null;
   const activeSub = subCategories.find((c) => c.id === activeSubId) || null;
 
-  /* products visible at current drill level */
-  const visibleProducts = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const rows = products.filter((p) => {
-      if (q) {
-        const hit =
-          p.name.toLowerCase().includes(q) ||
-          (p.brand || "").toLowerCase().includes(q) ||
-          (p.sku || "").toLowerCase().includes(q) ||
-          (p.finishOptions || []).some((f) => f.name.toLowerCase().includes(q));
-        if (!hit) return false;
-      }
-      if (activeSubId) {
-        return p.subId === activeSubId;
-      }
-      if (activeTopId) {
-        // products directly under top OR under any of its subs
-        return (
-          p.catId === activeTopId ||
-          (p.subId != null && subCategories.some((s) => s.id === p.subId))
-        );
-      }
-      return true;
-    });
-    // One card per catalogue colour; SOF free, Internal matrix-priced
-    const expanded = expandProductsByColour(rows, phase);
-    if (sort === "default") return expanded;
-    return [...expanded].sort((a, b) =>
-      String((a as any)[sort] || "").localeCompare(String((b as any)[sort] || ""))
-    );
-  }, [products, search, activeTopId, activeSubId, subCategories, sort, phase]);
-
-  /** Group colour cards under their parent product for organised subcategory listings */
-  const productGroups = useMemo(() => {
-    const map = new Map<
-      number,
-      {
-        baseId: number;
-        name: string;
-        brand: string;
-        sku: string;
-        cards: MarketProduct[];
-      }
-    >();
-    for (const p of visibleProducts) {
-      const baseId = Number(p.baseProductId ?? p.id);
-      let g = map.get(baseId);
-      if (!g) {
-        g = {
-          baseId,
-          name: p.name,
-          brand: p.brand || "",
-          sku: p.sku || "",
-          cards: [],
-        };
-        map.set(baseId, g);
-      }
-      g.cards.push(p);
-    }
-    const groups = Array.from(map.values()).sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
-    );
-    for (const g of groups) {
-      g.cards.sort((a, b) =>
-        (a.activeColour || "").localeCompare(b.activeColour || "", undefined, {
-          sensitivity: "base",
-        })
-      );
-    }
-    return groups;
-  }, [visibleProducts]);
-
-
   /* progress: one choice per subcategory, or per top category when no subs */
   const selectionSlots = useMemo(() => {
     const slots = new Set<string>();
@@ -603,7 +406,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
 
     // Same product already selected with the same colour → no-op
     if (slot && chosen[slot] === pid && (selectionMeta[pid]?.colour || "") === colour) {
-      notify(`${p.name}${colour ? ` (${colour})` : ""} is already selected. Use Unselect to remove it.`);
+      notify(`${p.name}${colour ? ` (${colour})` : ""} is already selected. Use Remove to take it out.`);
       return;
     }
     // Same product, different colour → fall through so colour is updated on the cart line
@@ -756,225 +559,121 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     }
   }
 
-  /** Changing colour on an already selected product saves it straight away. */
-  async function changeColour(p: MarketProduct, colour: string) {
-    const pid = Number(p.baseProductId ?? p.id);
-    const cur = selectionMeta[pid];
-    if (!projectId || !cur || cur.approved) return;
-    const fin = p.finishOptions?.find((f) => f.name === colour);
-    const priced = phasePricingMode(phase) !== "none";
-    writes.current++;
-    setSelectionMeta((m) => ({ ...m, [pid]: { ...cur, colour } }));
-    try {
-      await apiFetch(`/api/client/projects/${projectId}/selections/`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          selection_id: cur.selectionId,
-          colour,
-          image_url: photoFor(p, colour),
-          colour_finish: priced ? fin?.id ?? undefined : undefined,
-          variant: priced ? fin?.variant_id ?? undefined : undefined,
-        }),
-      });
-      cartChanged();
-    } catch (e) {
-      setSelectionMeta((m) => ({ ...m, [pid]: cur }));
-      notify(e instanceof Error ? e.message : "Could not change the colour", 4200);
-    }
-  }
-
   const phaseAccess = access.find((a) => a.phase === phase);
-  const locked = phaseAccess?.state === "locked" || phaseAccess?.is_locked;
+  const locked = !!(phaseAccess?.state === "locked" || phaseAccess?.is_locked);
+  const sofFree = phasePricingMode(phase) === "none";
 
-  function goBack() {
-    if (activeSubId) {
-      setActiveSubId(null);
-    } else if (activeTopId) {
-      setActiveTopId(null);
-    }
+  const subsOf = (id: number) => categories.filter((c) => c.parent === id);
+  const isChosen = (p: MarketProduct) => {
+    const slot = slotKeyFor(p);
+    const pid = Number(p.id);
+    return slot ? chosen[slot] === pid : looseIds.has(pid);
+  };
+
+  /* Products under headings, in the order categories are set up in Admin */
+  const q = search.trim().toLowerCase();
+  const order = topCategories.flatMap((t) => [t.id, ...subsOf(t.id).map((s) => s.id)]);
+  const rank = (p: MarketProduct) => {
+    const i = order.indexOf(p.subId ?? p.catId ?? -1);
+    return i < 0 ? order.length : i;
+  };
+  const visible = products
+    .filter((p) => {
+      if (activeSubId && p.subId !== activeSubId) return false;
+      if (!activeSubId && activeTopId && p.catId !== activeTopId && !subsOf(activeTopId).some((s) => s.id === p.subId))
+        return false;
+      const slot = slotKeyFor(p);
+      if (onlyTodo && slot && chosen[slot]) return false;
+      if (!q) return true;
+      return [p.name, p.brand, p.sku, ...(p.finishOptions || []).map((f) => f.name), ...(p.finishes || [])].some((v) =>
+        (v || "").toLowerCase().includes(q)
+      );
+    })
+    .sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        (sort === "brand" ? (a.brand || "").localeCompare(b.brand || "") : 0) ||
+        (sort !== "default" ? a.name.localeCompare(b.name) : 0)
+    );
+
+  const groups = new Map<string, { title: string; items: MarketProduct[] }>();
+  for (const p of visible) {
+    const key = slotKeyFor(p) || "other";
+    const label = (id: number | null, fallback: string) => categories.find((c) => c.id === id)?.label || fallback;
+    const top = label(p.catId, p.catLabel);
+    const sub = p.subId ? label(p.subId, p.subLabel) : "";
+    const title = sub && sub.toLowerCase() !== top.toLowerCase() ? `${top}: ${sub}` : sub || top || "Other";
+    if (!groups.has(key)) groups.set(key, { title, items: [] });
+    groups.get(key)!.items.push(p);
   }
+
+  const choiceProps = (p: MarketProduct) => {
+    const pid = Number(p.id);
+    const saved = selectionMeta[pid];
+    const slot = slotKeyFor(p);
+    const selected = isChosen(p);
+    return {
+      sofFree,
+      selected,
+      savedColour: selected ? saved?.colour || "" : "",
+      quantity: saved?.quantity || 1,
+      approved: selected && !!saved?.approved,
+      swaps: !selected && !!slot && !!chosen[slot],
+      loading: adding === String(pid),
+      locked,
+      onChoose: (colour: string) => choose(withColour(p, colour, sofFree), colour),
+      onRemove: () => unselect(p),
+      onQuantity: (n: number) => changeQty(p, n),
+    };
+  };
+
+  const pickCategory = (top: number | null, sub: number | null = null) => {
+    setActiveTopId(top);
+    setActiveSubId(sub);
+  };
+
+  const navItem = (label: string, active: boolean, onClick: () => void, done = false, indent = false) => (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active || undefined}
+      className={cn(
+        "flex shrink-0 items-center justify-between gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-left text-sm lg:w-full lg:whitespace-normal",
+        active ? "bg-stone-900 font-bold text-white" : "text-stone-700 hover:bg-stone-100",
+        indent && "lg:pl-6"
+      )}
+    >
+      <span>{label}</span>
+      {done && <span aria-label="chosen" className={active ? "text-white" : "text-emerald-600"}>✓</span>}
+    </button>
+  );
+
+  const detail = detailId == null ? null : products.find((x) => Number(x.id) === detailId);
 
   return (
     <ClientLuxuryShell packageTier="luxury">
-      <div className="mb-6">
-        {/* Breadcrumb */}
-        <nav className="mb-3 flex flex-wrap items-center gap-1 text-xs text-stone-500">
-          <Link href="/client/marketplace" className="hover:underline">
-            Marketplace
-          </Link>
-          <span>›</span>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTopId(null);
-              setActiveSubId(null);
-            }}
-            className="hover:underline"
-            style={{ color: !activeTopId ? meta.accent : undefined }}
-          >
-            {meta.label}
-          </button>
-          {activeTop && (
-            <>
-              <span>›</span>
-              <button
-                type="button"
-                onClick={() => setActiveSubId(null)}
-                className="hover:underline"
-                style={{ color: !activeSubId ? meta.accent : undefined }}
-              >
-                {activeTop.icon ? `${activeTop.icon} ` : ""}
-                {activeTop.label}
-              </button>
-            </>
-          )}
-          {activeSub && (
-            <>
-              <span>›</span>
-              <span style={{ color: meta.accent }}>
-                {activeSub.icon ? `${activeSub.icon} ` : ""}
-                {activeSub.label}
-              </span>
-            </>
-          )}
-        </nav>
-
-        <div
-          className="rounded-2xl border px-5 py-4"
-          style={{ borderColor: meta.accent + "55", background: meta.accent + "12" }}
-        >
-          <div className="flex items-center gap-3">
-            <span className="text-2xl">{meta.icon}</span>
-            <div className="flex-1">
-              <h1 className="text-xl font-semibold text-stone-900">
-                {activeSub
-                  ? activeSub.label
-                  : activeTop
-                    ? activeTop.label
-                    : `${meta.label} Marketplace`}
-              </h1>
-              <p className="text-sm text-stone-600">
-                {activeSub
-                  ? `Choose one product from ${activeSub.label}`
-                  : activeTop
-                    ? `Select a subcategory under ${activeTop.label}`
-                    : meta.blurb}
-              </p>
-            </div>
-            {(activeTopId || activeSubId) && (
-              <button
-                type="button"
-                onClick={goBack}
-                className="rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50"
-              >
-                ← Back
-              </button>
-            )}
-          </div>
-
-          {totalCount > 0 && (
-            <div className="mt-4">
-              <div className="mb-1 flex justify-between text-xs text-stone-600">
-                <span>
-                  {doneCount} of {totalCount} groups selected
-                </span>
-                <span>{Math.round((doneCount / Math.max(totalCount, 1)) * 100)}%</span>
-              </div>
-              <div className="h-2 overflow-hidden rounded-full bg-white/60">
-                <div
-                  className="h-full rounded-full transition-all"
-                  style={{
-                    width: `${(doneCount / Math.max(totalCount, 1)) * 100}%`,
-                    background: meta.accent,
-                  }}
-                />
-              </div>
-            </div>
-          )}
+      <Link href="/client/marketplace" className="text-sm text-stone-500 hover:underline">
+        ‹ Marketplace
+      </Link>
+      <div className="mb-6 mt-2 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-3xl font-extrabold text-stone-900">{PHASE_TITLE[phase]} selections</h1>
+          <p className="text-sm text-stone-500">Pick one product for each area of your home.</p>
         </div>
-      </div>
-
-      {/* Toolbar */}
-      <div className="mb-5 flex flex-wrap items-center gap-3">
-        <input
-          type="search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search products…"
-          className="w-full max-w-xs rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm outline-none focus:border-stone-400"
-        />
-        <label className="flex items-center gap-2 text-sm text-stone-600">
-          <input
-            type="checkbox"
-            checked={onlyTodo}
-            onChange={(e) => setOnlyTodo(e.target.checked)}
-          />
-          Show only incomplete groups
-        </label>
-      </div>
-
-      {/* Live selection summary */}
-      {Object.keys(selectionMeta).length > 0 && (
-        <div className="mb-5 overflow-hidden rounded-2xl border border-emerald-200 bg-emerald-50/70">
-          <div className="flex items-center justify-between gap-3 border-b border-emerald-100 px-4 py-2.5">
-            <div className="text-sm font-semibold text-emerald-900">
-              Your selections · {Object.keys(selectionMeta).length}
+        {totalCount > 0 && (
+          <div className="w-full sm:w-64">
+            <p className="mb-1 text-sm font-bold text-stone-700">
+              {doneCount} of {totalCount} chosen
+            </p>
+            <div className="h-2 overflow-hidden rounded-full bg-stone-200">
+              <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${(doneCount / totalCount) * 100}%` }} />
             </div>
-            <button
-              type="button"
-              onClick={() => load()}
-              className="text-xs font-medium text-emerald-800 underline-offset-2 hover:underline"
-            >
-              Refresh
-            </button>
           </div>
-          <ul className="divide-y divide-emerald-100">
-            {Object.entries(selectionMeta).map(([pid, m]) => {
-              const prod = products.find((x) => Number(x.id) === Number(pid));
-              if (!prod) return null;
-              return (
-                <li key={pid} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-                  <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-white">
-                    {prod.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={photoFor(prod, m.colour)} alt="" className="h-full w-full object-cover" />
-                    ) : (
-                      <div className="flex h-full items-center justify-center text-stone-300">◇</div>
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium text-stone-900">{prod.name}</div>
-                    <div className="truncate text-[11px] text-stone-500">
-                      {(() => {
-                        const cat = prod.catLabel || "";
-                        const sub = prod.subLabel || "";
-                        const place = cat && sub && cat.toLowerCase() !== sub.toLowerCase()
-                          ? `${cat} · ${sub}`
-                          : cat || sub;
-                        return [place, m.colour].filter(Boolean).join(" · ") || "Selected";
-                      })()}
-                      {m.approved ? " · Approved" : ""}
-                    </div>
-                  </div>
-                  <div className="text-xs font-semibold text-emerald-800">×{m.quantity}</div>
-                  {!m.approved && (
-                    <button
-                      type="button"
-                      onClick={() => unselect(prod)}
-                      className="rounded-full border border-rose-200 bg-white px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-rose-700 hover:bg-rose-50"
-                    >
-                      Remove
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
+        )}
+      </div>
 
       {toast && (
-        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-stone-900 px-5 py-2.5 text-sm text-white shadow-lg">
+        <div role="status" className="fixed bottom-6 left-1/2 z-[70] -translate-x-1/2 rounded-full bg-stone-900 px-5 py-2.5 text-sm text-white shadow-lg">
           {toast}
         </div>
       )}
@@ -982,539 +681,105 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       {loading ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="h-64 animate-pulse rounded-2xl bg-stone-100" />
+            <div key={i} className="h-80 animate-pulse rounded-2xl bg-stone-100" />
           ))}
         </div>
       ) : error ? (
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-8 text-center text-sm text-amber-900">
           <p className="font-medium">{error}</p>
-          {locked && <p className="mt-2 text-xs">{phaseAccess?.reason}</p>}
-          <button type="button" onClick={() => load()} className="mt-4 text-sm underline">
-            Retry
+          <button type="button" onClick={() => load()} className="mt-4 underline">
+            Try again
           </button>
         </div>
       ) : (
-        <>
-          {/* Category tree: jump to any category or subcategory */}
-          <nav aria-label="Categories" className="mb-4 rounded-2xl border border-stone-200 bg-white p-3 text-sm">
-            <div className="mb-2 flex justify-between gap-2">
-              <button type="button" className="font-semibold underline" onClick={() => { setActiveTopId(null); setActiveSubId(null); }}>All categories</button>
-              <select aria-label="Sort products" value={sort} onChange={(e) => setSort(e.target.value)} className="rounded-lg border px-2 py-1">
+        <div className="lg:grid lg:grid-cols-[14rem_1fr] lg:items-start lg:gap-8">
+          <nav aria-label="Categories" className="mb-4 space-y-1 lg:sticky lg:top-20 lg:mb-0 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">
+            {/* Phones: one scrolling row of categories, then one of subcategories */}
+            <div className="flex gap-1 overflow-x-auto pb-1 lg:block lg:space-y-1">
+              {navItem("All products", !activeTopId, () => pickCategory(null))}
+              {topCategories.map((t) => (
+                <div key={t.id} className="shrink-0 lg:space-y-1">
+                  {navItem(t.label, activeTopId === t.id && !activeSubId, () => pickCategory(t.id), !!chosen[`cat:${t.id}`])}
+                  <div className="hidden lg:block">
+                    {subsOf(t.id).map((s) => (
+                      <div key={s.id}>
+                        {navItem(s.label, activeSubId === s.id, () => pickCategory(t.id, s.id), !!chosen[`sub:${s.id}`], true)}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {activeTopId && subsOf(activeTopId).length > 0 && (
+              <div className="flex gap-1 overflow-x-auto lg:hidden">
+                {subsOf(activeTopId).map((s) => (
+                  <div key={s.id} className="shrink-0">
+                    {navItem(s.label, activeSubId === s.id, () => pickCategory(activeTopId, s.id), !!chosen[`sub:${s.id}`])}
+                  </div>
+                ))}
+              </div>
+            )}
+          </nav>
+
+          <div className="min-w-0">
+            {locked && (
+              <p className="mb-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+                {phaseAccess?.reason || "You can browse now. Choosing opens once the previous stage is approved."}
+              </p>
+            )}
+            <div className="mb-6 flex flex-wrap items-center gap-3">
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by name, brand or colour"
+                aria-label="Search products"
+                className="w-full rounded-xl border border-stone-200 bg-white px-4 sm:w-auto sm:flex-1 py-2.5 text-sm outline-none focus:border-stone-900"
+              />
+              <label className="flex items-center gap-2 text-sm text-stone-600">
+                <input type="checkbox" checked={onlyTodo} onChange={(e) => setOnlyTodo(e.target.checked)} />
+                Still to choose
+              </label>
+              <select aria-label="Sort products" value={sort} onChange={(e) => setSort(e.target.value)} className="rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-sm">
                 <option value="default">Recommended</option>
                 <option value="name">Name A–Z</option>
                 <option value="brand">Brand A–Z</option>
               </select>
             </div>
-            {topCategories.map((top) => {
-              const subs = categories.filter((c) => c.parent === top.id);
-              const count = products.filter((x) => x.catId === top.id || subs.some((s) => s.id === x.subId)).length;
-              return (
-                <div key={top.id} className="flex flex-wrap items-center gap-1.5 border-t border-stone-100 py-1.5">
-                  <button type="button" onClick={() => { setActiveTopId(top.id); setActiveSubId(null); }}
-                    className={cn("w-40 text-left font-medium", activeTopId === top.id && "text-amber-700")}>
-                    {top.label} ({count})
-                  </button>
-                  {subs.map((s) => (
-                    <button key={s.id} type="button" onClick={() => { setActiveTopId(top.id); setActiveSubId(s.id); }}
-                      className={cn("rounded-full border px-2.5 py-0.5 text-xs", activeSubId === s.id && "bg-stone-900 text-white")}>
-                      {s.label} ({products.filter((x) => x.subId === s.id).length})
-                    </button>
-                  ))}
-                </div>
-              );
-            })}
-          </nav>
 
-          {/* ========== LEVEL 0: Top categories ========== */}
-          {!activeTopId && (
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {topCategories.length === 0 ? (
-                <div className="col-span-full rounded-2xl border border-dashed border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
-                  No categories configured for {meta.label}. Ask your coordinator to set them up in
-                  Admin → Categories.
-                </div>
-              ) : (
-                topCategories.map((cat) => {
-                  const subs = categories.filter((c) => c.parent === cat.id);
-                  const subIds = new Set(subs.map((s) => s.id));
-                  const doneInCat = Object.keys(chosen).filter((k) =>
-                    subIds.has(Number(k))
-                  ).length;
-                  const totalInCat = subs.filter((s) =>
-                    products.some((p) => p.subId === s.id)
-                  ).length;
+            {groups.size === 0 && (
+              <p className="rounded-2xl border border-dashed border-stone-300 p-10 text-center text-sm text-stone-500">
+                {q ? "Nothing matches your search." : onlyTodo ? "You have chosen everything here." : "No products here yet. Your coordinator will add them."}
+              </p>
+            )}
 
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveTopId(cat.id);
-                        setActiveSubId(null);
-                      }}
-                      className="group flex flex-col rounded-2xl border border-stone-200 bg-white p-5 text-left shadow-sm transition hover:border-stone-300 hover:shadow-md"
-                    >
-                      <div className="mb-3 flex items-start justify-between">
-                        <span className="text-3xl">{cat.icon || "📁"}</span>
-                        {totalInCat > 0 && (
-                          <span
-                            className={cn(
-                              "rounded-full px-2 py-0.5 text-[11px] font-medium",
-                              doneInCat === totalInCat
-                                ? "bg-emerald-50 text-emerald-700"
-                                : "bg-stone-100 text-stone-600"
-                            )}
-                          >
-                            {doneInCat}/{totalInCat}
-                          </span>
-                        )}
-                      </div>
-                      <h3 className="text-base font-semibold text-stone-900 group-hover:underline">
-                        {cat.label}
-                      </h3>
-                      {cat.description && (
-                        <p className="mt-1 line-clamp-2 text-xs text-stone-500">
-                          {cat.description}
-                        </p>
-                      )}
-                      <p className="mt-3 text-xs text-stone-400">
-                        {subs.length > 0
-                          ? `${subs.length} subcategor${subs.length === 1 ? "y" : "ies"}`
-                          : "View products"}
-                      </p>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          )}
-
-          {/* ========== LEVEL 1: Subcategories of selected top ========== */}
-          {activeTopId && !activeSubId && (
-            <div className="space-y-6">
-              {subCategories.length > 0 ? (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {subCategories
-                    .filter((sub) => {
-                      if (!onlyTodo) return true;
-                      return !chosen[`sub:${sub.id}`];
-                    })
-                    .map((sub) => {
-                      const count = products.filter((p) => p.subId === sub.id).length;
-                      const isDone = !!chosen[`sub:${sub.id}`];
-                      const picked = isDone
-                        ? products.find((p) => Number(p.id) === chosen[`sub:${sub.id}`])
-                        : null;
-
-                      return (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          onClick={() => setActiveSubId(sub.id)}
-                          className={cn(
-                            "group flex flex-col rounded-2xl border bg-white p-5 text-left shadow-sm transition hover:shadow-md",
-                            isDone
-                              ? "border-emerald-300 ring-1 ring-emerald-100"
-                              : "border-stone-200 hover:border-stone-300"
-                          )}
-                        >
-                          <div className="mb-3 flex items-start justify-between">
-                            <span className="text-2xl">{sub.icon || "📂"}</span>
-                            {isDone ? (
-                              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
-                                ✓ Selected
-                              </span>
-                            ) : (
-                              <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] text-stone-500">
-                                {count} option{count === 1 ? "" : "s"}
-                              </span>
-                            )}
-                          </div>
-                          <h3 className="text-base font-semibold text-stone-900 group-hover:underline">
-                            {sub.label}
-                          </h3>
-                          {picked && (
-                            <p className="mt-1 text-xs text-emerald-700">
-                              Current: {picked.name}
-                            </p>
-                          )}
-                          {sub.description && !picked && (
-                            <p className="mt-1 line-clamp-2 text-xs text-stone-500">
-                              {sub.description}
-                            </p>
-                          )}
-                        </button>
-                      );
-                    })}
-                </div>
-              ) : null}
-
-              {/* Products attached directly to the top category (no subcategory) */}
-              {visibleProducts.filter((p) => !p.subId && p.catId === activeTopId).length > 0 && (
-                <div>
-                  <h3 className="mb-3 text-sm font-medium text-stone-600">
-                    Products in {activeTop?.label}
-                  </h3>
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 items-stretch">
-                    {visibleProducts
-                      .filter((p) => !p.subId && p.catId === activeTopId)
-                      .map((p) => {
-                        const pid = Number(p.baseProductId ?? p.id);
-                        const meta = selectionMeta[pid];
-                        const productSelected =
-                          p.subId
-                            ? chosen[`sub:${p.subId}`] === pid
-                            : p.catId
-                              ? chosen[`cat:${p.catId}`] === pid
-                              : looseIds.has(pid);
-                        // Only highlight the colour card that matches the saved colour
-                        const colourMatch =
-                          !p.colourSplit ||
-                          !meta?.colour ||
-                          (p.activeColour || "").toLowerCase() === meta.colour.toLowerCase();
-                        const isSelected = productSelected && colourMatch;
-                        return (
-                          <ProductCard
-                            key={p.cardKey || String(p.id)}
-                            className="h-full"
-                            product={{
-                              ...p,
-                              quantity: meta?.quantity || 1,
-                              activeColour: p.activeColour,
-                              unit: p.unit || "ea",
-                            }}
-                            selected={isSelected}
-                            loading={adding === (p.cardKey || String(pid))}
-                            onSelect={(_, colour) => choose(p, colour || p.activeColour)}
-                            onUnselect={() => unselect(p)}
-                            onQuantityChange={(prod, q) => changeQty(p, q)}
-                            onView={() => setDetailId(pid)}
-                          />
-                        );
-                      })}
+            <div className="space-y-10">
+              {Array.from(groups, ([key, g]) => (
+                <section key={key}>
+                  <h2 className="mb-3 text-lg font-bold text-stone-900">{g.title}</h2>
+                  <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                    {g.items.map((p) => (
+                      <MarketCard
+                        key={p.id}
+                        p={p}
+                        {...choiceProps(p)}
+                        onOpen={(colour) => {
+                          setDetailColour(colour);
+                          setDetailId(Number(p.id));
+                        }}
+                      />
+                    ))}
                   </div>
-                </div>
-              )}
-
-              {subCategories.length === 0 &&
-                visibleProducts.filter((p) => p.catId === activeTopId).length === 0 && (
-                  <div className="rounded-2xl border border-dashed border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
-                    No subcategories or products under {activeTop?.label} yet.
-                  </div>
-                )}
-            </div>
-          )}
-
-          {/* ========== LEVEL 2: Products of selected subcategory ========== */}
-          {activeSubId && (
-            <div className="space-y-8">
-              {visibleProducts.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
-                  No products in this group
-                  {search ? " matching your search" : ""}.
-                </div>
-              ) : (
-                productGroups.map((group) => {
-                  const meta = selectionMeta[group.baseId];
-                  const productSelected = chosen[`sub:${activeSubId}`] === group.baseId;
-                  const selectedColour = meta?.colour || "";
-                  return (
-                    <section
-                      key={group.baseId}
-                      className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm"
-                    >
-                      {/* Product header — groups its colour cards */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-stone-50 px-4 py-3">
-                        <div className="min-w-0">
-                          <h3 className="truncate text-base font-semibold text-stone-900">
-                            {group.name}
-                          </h3>
-                          <p className="truncate text-xs text-stone-500">
-                            {[group.brand, group.sku].filter(Boolean).join(" · ") || "Catalogue product"}
-                            {" · "}
-                            {group.cards.length} colour{group.cards.length === 1 ? "" : "s"}
-                          </p>
-                        </div>
-                        {productSelected && selectedColour ? (
-                          <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
-                            Selected · {selectedColour}
-                          </span>
-                        ) : (
-                          <span className="rounded-full bg-stone-100 px-2.5 py-1 text-[11px] font-medium text-stone-500">
-                            Choose a colour
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 items-stretch">
-                        {group.cards.map((p) => {
-                          const pid = group.baseId;
-                          const colourMatch =
-                            !p.colourSplit ||
-                            !selectedColour ||
-                            (p.activeColour || "").toLowerCase() === selectedColour.toLowerCase();
-                          const isSelected = productSelected && colourMatch;
-                          return (
-                            <ProductCard
-                              key={p.cardKey || `${pid}::${p.activeColour || ""}`}
-                              className="h-full"
-                              product={{
-                                ...p,
-                                quantity: meta?.quantity || 1,
-                                activeColour: p.activeColour,
-                                unit: (p as any).unit || "ea",
-                              }}
-                              selected={isSelected}
-                              loading={adding === (p.cardKey || String(pid))}
-                              onSelect={(_, colour) => choose(p, colour || p.activeColour)}
-                              onUnselect={() => unselect(p)}
-                              onQuantityChange={(prod, q) => changeQty(p, q)}
-                              onView={() => setDetailId(pid)}
-                            />
-                          );
-                        })}
-                      </div>
-                    </section>
-                  );
-                })
-              )}
-            </div>
-          )}
-        </>
-      )}
-
-      {/* Product detail sheet — advanced colour / image division */}
-      {detailId != null && (() => {
-        const p = products.find((x) => Number(x.id) === detailId);
-        if (!p) return null;
-        const isSel =
-          (p.subId && chosen[`sub:${p.subId}`] === Number(p.id)) ||
-          (!p.subId && p.catId && chosen[`cat:${p.catId}`] === Number(p.id)) ||
-          looseIds.has(Number(p.id));
-        const meta = selectionMeta[Number(p.id)];
-        const activeColour = meta?.colour || p.activeColour || p.finishOptions?.[0]?.name || "";
-        const finishes = p.finishOptions || [];
-        const activeFinish = finishes.find((f) => f.name === activeColour) || finishes[0] || null;
-
-        const imagesForColour = (colourName?: string): string[] => {
-          const key = (colourName || "").trim().toLowerCase();
-          const fin = key ? finishes.find((f) => f.name.toLowerCase() === key) : null;
-          const urls: string[] = [];
-          const push = (u?: string | null) => {
-            if (!u) return;
-            const m = mediaUrl(u);
-            if (m && !urls.includes(m)) urls.push(m);
-          };
-          if (fin) {
-            push(fin.image_url);
-            (fin.image_urls || []).forEach(push);
-          }
-          const imgs = (p.images || []) as { url: string; colour_label?: string; colour_finish?: number | null }[];
-          for (const im of imgs) {
-            if (!im?.url) continue;
-            const label = (im.colour_label || "").trim().toLowerCase();
-            if (fin) {
-              if (
-                (label && label === fin.name.toLowerCase()) ||
-                (im.colour_finish != null && fin.id != null && im.colour_finish === fin.id)
-              ) {
-                push(im.url);
-              }
-            }
-          }
-          if (urls.length === 0) {
-            push(p.imageUrl);
-            for (const im of imgs) {
-              if (im?.url && !im.colour_label && im.colour_finish == null) push(im.url);
-            }
-            if (urls.length === 0) {
-              for (const im of imgs) if (im?.url) push(im.url);
-            }
-          }
-          return urls;
-        };
-
-        const gallery = imagesForColour(activeColour);
-        const hero = gallery[0] || photoFor(p, activeColour) || p.imageUrl || "";
-
-        return (
-          <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-4 sm:items-center">
-            <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
-              <div className="relative aspect-[16/10] bg-stone-100">
-                {hero ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={hero} alt={p.name} className="h-full w-full object-cover" />
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => setDetailId(null)}
-                  className="absolute right-3 top-3 rounded-full bg-white/90 px-3 py-1 text-xs font-semibold text-stone-700 shadow"
-                >
-                  Close
-                </button>
-                {activeColour && (
-                  <span className="absolute bottom-3 left-3 rounded-full bg-black/55 px-3 py-1 text-xs font-medium text-white backdrop-blur-sm">
-                    {activeColour}
-                  </span>
-                )}
-              </div>
-
-              {gallery.length > 1 && (
-                <div className="flex gap-2 overflow-x-auto border-b border-stone-100 bg-stone-50 px-4 py-3">
-                  {gallery.map((url, i) => (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      key={url + i}
-                      src={url}
-                      alt=""
-                      className={cn(
-                        "h-14 w-14 shrink-0 rounded-lg object-cover border-2",
-                        i === 0 ? "border-stone-900" : "border-transparent opacity-70"
-                      )}
-                    />
-                  ))}
-                </div>
-              )}
-
-              <div className="space-y-4 p-5">
-                <div>
-                  <h2 className="text-lg font-semibold text-stone-900">{p.name}</h2>
-                  <p className="text-sm text-stone-500">
-                    {[p.brand, p.sku, p.catLabel, p.subLabel && p.subLabel.toLowerCase() !== (p.catLabel || "").toLowerCase() ? p.subLabel : null].filter(Boolean).join(" · ")}
-                  </p>
-                </div>
-                {p.specs?.[0] && <p className="text-sm text-stone-600">{p.specs[0]}</p>}
-                {p.description && <p className="text-sm text-stone-600">{p.description}</p>}
-
-                <div className="flex flex-wrap gap-2 text-xs">
-                  <span className="rounded-full bg-stone-100 px-2.5 py-1 font-medium text-stone-700">
-                    {(activeFinish?.effective_state || activeFinish?.state || p.inclusion) === "upgrade"
-                      ? "Upgrade"
-                      : "Included"}
-                  </span>
-                  {activeFinish?.price_inc_gst != null &&
-                    (activeFinish.effective_state || activeFinish.state) === "upgrade" &&
-                    Number(activeFinish.price_inc_gst) > 0 && (
-                      <span className="rounded-full bg-orange-50 px-2.5 py-1 font-semibold text-orange-700">
-                        +{activeFinish.price_inc_gst}
-                      </span>
-                    )}
-                  {isSel && (
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">
-                      Selected ×{meta?.quantity || 1}
-                    </span>
-                  )}
-                </div>
-
-                {finishes.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-semibold uppercase tracking-wide text-stone-400">
-                        Colours &amp; finishes
-                      </h3>
-                      <span className="text-[11px] text-stone-400">
-                        {finishes.filter((f) => (f.effective_state || f.state) !== "unavailable").length} available
-                      </span>
-                    </div>
-                    <div
-                      className={cn(
-                        "grid gap-2",
-                        finishes.length <= 2 ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-3"
-                      )}
-                    >
-                      {finishes.map((f) => {
-                        const s = (f.effective_state || f.state || "unavailable") as string;
-                        const disabled = s === "unavailable";
-                        const isActive = f.name === activeColour;
-                        const preview = imagesForColour(f.name)[0] || f.image_url || null;
-                        return (
-                          <button
-                            key={String(f.id ?? f.name)}
-                            type="button"
-                            disabled={disabled}
-                            onClick={() => {
-                              if (disabled) return;
-                              changeColour(p, f.name);
-                            }}
-                            className={cn(
-                              "flex flex-col overflow-hidden rounded-xl border text-left transition",
-                              isActive
-                                ? "border-stone-900 bg-stone-900 text-white shadow-md"
-                                : "border-stone-200 bg-white hover:border-stone-400",
-                              disabled && "cursor-not-allowed opacity-40"
-                            )}
-                          >
-                            <div className="relative aspect-[5/3] bg-stone-100">
-                              {preview ? (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img src={mediaUrl(preview)} alt={f.name} className="h-full w-full object-cover" />
-                              ) : f.swatch ? (
-                                <div className="h-full w-full" style={{ background: f.swatch }} />
-                              ) : (
-                                <div className="flex h-full items-center justify-center text-[10px] text-stone-300">
-                                  No image
-                                </div>
-                              )}
-                              {f.swatch && (
-                                <span
-                                  className="absolute bottom-1.5 left-1.5 h-4 w-4 rounded-full border-2 border-white shadow"
-                                  style={{ background: f.swatch }}
-                                />
-                              )}
-                              {isActive && (
-                                <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-stone-900 shadow">
-                                  <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
-                                  </svg>
-                                </span>
-                              )}
-                            </div>
-                            <div className="px-2 py-1.5">
-                              <div className={cn("truncate text-xs font-medium", isActive ? "text-white" : "text-stone-800")}>
-                                {f.name}
-                              </div>
-                              <div className={cn("text-[10px]", isActive ? "text-white/70" : "text-stone-400")}>
-                                {s === "included"
-                                  ? "Included"
-                                  : s === "upgrade" && f.price_inc_gst != null && Number(f.price_inc_gst) > 0
-                                    ? `+${f.price_inc_gst}`
-                                    : s === "upgrade"
-                                      ? "Upgrade"
-                                      : "Unavailable"}
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex gap-2 pt-1">
-                  {isSel ? (
-                    <button
-                      type="button"
-                      onClick={() => { unselect(p); setDetailId(null); }}
-                      className="flex-1 rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-sm font-semibold text-rose-700"
-                    >
-                      Unselect
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => { choose(p); setDetailId(null); }}
-                      className="flex-1 rounded-xl bg-stone-900 py-2.5 text-sm font-semibold text-white"
-                    >
-                      Select{activeColour ? ` · ${activeColour}` : ""}
-                    </button>
-                  )}
-                </div>
-              </div>
+                </section>
+              ))}
             </div>
           </div>
-        );
-      })()}
+        </div>
+      )}
+
+      {detail && (
+        <ProductDetail p={detail} {...choiceProps(detail)} initialColour={detailColour} onClose={closeDetail} />
+      )}
     </ClientLuxuryShell>
   );
 }
-
