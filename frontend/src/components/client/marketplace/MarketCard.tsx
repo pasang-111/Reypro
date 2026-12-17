@@ -39,6 +39,28 @@ export function PriceLine({ p, colour, sofFree }: { p: ProductCardData; colour: 
   );
 }
 
+/** True when a photo has been linked to this colour in Admin. */
+function hasOwnPhoto(p: ProductCardData, fin: FinishOption | null) {
+  if (!fin) return false;
+  const name = fin.name.trim().toLowerCase();
+  return (
+    !!fin.image_url ||
+    !!fin.image_urls?.length ||
+    (p.images || []).some(
+      (im) =>
+        typeof im !== "string" &&
+        ((im.colour_label || "").trim().toLowerCase() === name || (fin.id != null && im.colour_finish === fin.id))
+    )
+  );
+}
+
+/** Photos for the colour on screen. Name-only colours still match photos by label. */
+function photosFor(p: ProductCardData, colour: string, sofFree: boolean) {
+  const fin = finishInfo(p, colour, sofFree).fin || (colour ? { name: colour } : null);
+  const many = (p.finishOptions?.length || p.finishes?.length || 0) > 1;
+  return { photos: imagesForFinish(p, fin), generic: many && !hasOwnPhoto(p, fin) };
+}
+
 /** The product's own colour options: photo, name and price for each. */
 export function ColourOptions({
   p,
@@ -70,7 +92,7 @@ export function ColourOptions({
         {shown.map((f) => {
           const { state, price, lump } = finishInfo(p, f.name, sofFree);
           const off = state === "unavailable";
-          const photo = imagesForFinish(p, f)[0];
+          const photo = hasOwnPhoto(p, f) ? imagesForFinish(p, f)[0] : "";
           const extra = price + lump;
           return (
             <button
@@ -177,17 +199,26 @@ function Photo({ url, alt }: { url?: string; alt: string }) {
   return <img src={url} alt={alt} loading="lazy" onError={() => setBroken(true)} className="h-full w-full object-cover" />;
 }
 
+function GenericNote({ colour }: { colour: string }) {
+  return (
+    <span className="absolute inset-x-2 bottom-2 rounded-lg bg-black/65 px-2 py-1 text-center text-xs text-white">
+      No photo of {colour} yet
+    </span>
+  );
+}
+
 export function MarketCard({ p, onOpen, ...c }: ChoiceProps & { p: ProductCardData; onOpen: (colour: string) => void }) {
   const [colour, setColour] = useState(() => startColour(p, c.savedColour, c.sofFree));
   useEffect(() => {
     if (c.savedColour) setColour(c.savedColour);
   }, [c.savedColour]);
-  const { fin } = finishInfo(p, colour, c.sofFree);
+  const { photos, generic } = photosFor(p, colour, c.sofFree);
 
   return (
     <article className={cn("flex flex-col overflow-hidden rounded-2xl border bg-white", c.selected ? "border-emerald-500 ring-1 ring-emerald-500" : "border-stone-200")}>
-      <button type="button" onClick={() => onOpen(colour)} aria-label={`View ${p.name}`} className="block aspect-[4/3] bg-stone-100">
-        <Photo url={imagesForFinish(p, fin)[0]} alt={p.name} />
+      <button type="button" onClick={() => onOpen(colour)} aria-label={`View ${p.name}`} className="relative block aspect-[4/3] bg-stone-100">
+        <Photo url={photos[0]} alt={`${p.name} ${colour}`} />
+        {generic && photos.length > 0 && <GenericNote colour={colour} />}
       </button>
       <div className="flex flex-1 flex-col gap-3 p-4">
         <div>
@@ -212,7 +243,7 @@ export function ProductDetail({
 }: ChoiceProps & { p: ProductCardData; initialColour: string; onClose: () => void }) {
   const [colour, setColour] = useState(initialColour);
   const [idx, setIdx] = useState(0);
-  const photos = imagesForFinish(p, finishInfo(p, colour, c.sofFree).fin);
+  const { photos, generic } = photosFor(p, colour, c.sofFree);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -225,8 +256,9 @@ export function ProductDetail({
       <div role="dialog" aria-modal="true" aria-label={p.name} onClick={(e) => e.stopPropagation()} className="relative grid max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-t-2xl bg-white sm:rounded-2xl md:grid-cols-[3fr_2fr]">
         <button type="button" onClick={onClose} aria-label="Close" className="absolute right-3 top-3 z-10 h-9 w-9 rounded-full bg-white shadow">✕</button>
         <div className="bg-stone-100">
-          <div className="aspect-[4/3]">
-            <Photo url={photos[idx] || photos[0]} alt={p.name} />
+          <div className="relative aspect-[4/3]">
+            <Photo url={photos[idx] || photos[0]} alt={`${p.name} ${colour}`} />
+            {generic && photos.length > 0 && <GenericNote colour={colour} />}
           </div>
           {photos.length > 1 && (
             <div className="flex gap-2 overflow-x-auto p-3">
