@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { apiFetch, formatMoney } from "@/lib/api";
+import { apiFetch } from "@/lib/api";
 import {
   SELECTION_PHASES,
   SELECTION_PHASE_META,
@@ -13,6 +13,11 @@ import type { ProjectSummary } from "@/lib/types";
 
 type Access = { phase: SelectionPhase; state: string; reason?: string };
 type Counts = Record<SelectionPhase, { products: number; selected: number }>;
+
+const COPY: Record<SelectionPhase, { title: string; text: string }> = {
+  sof: { title: "Exterior", text: "Cladding, roof, windows, glazing and your front entry." },
+  internal: { title: "Interior", text: "Kitchen, bathrooms, flooring and fittings. Upgrades show their price." },
+};
 
 export default function MarketplaceHubPage() {
   const [access, setAccess] = useState<Access[]>([]);
@@ -86,49 +91,41 @@ export default function MarketplaceHubPage() {
 
   return (
     <ClientLuxuryShell packageTier="luxury">
-      <h1 className="mb-2 text-2xl font-semibold text-stone-900">Marketplace</h1>
-      <p className="mb-6 text-sm text-stone-500">
-        Choose a selection phase. Each marketplace is separate — products stay in their phase.
-      </p>
+      <h1 className="font-display text-3xl font-extrabold text-stone-900">Marketplace</h1>
+      <p className="mb-8 text-sm text-stone-500">Choose the finishes and fittings for your home.</p>
 
       {loading ? (
-        <div className="grid gap-4 md:grid-cols-3">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="h-40 animate-pulse rounded-2xl bg-stone-100" />
+        <div className="grid gap-4 md:grid-cols-2">
+          {[0, 1].map((i) => (
+            <div key={i} className="h-44 animate-pulse rounded-2xl bg-stone-100" />
           ))}
         </div>
       ) : error ? (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800">
-          {error}
-        </div>
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800">{error}</div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2">
           {SELECTION_PHASES.map((p) => {
-            const m = SELECTION_PHASE_META[p];
             const a = access.find((x) => x.phase === p);
             const c = counts?.[p];
             const locked = a?.state === "locked";
-            return (
-              <Link
-                key={p}
-                href={locked ? "#" : m.route}
-                className={`block rounded-2xl border bg-white p-5 shadow-sm transition hover:shadow-md ${
-                  locked ? "opacity-60 pointer-events-none" : ""
-                }`}
-                style={{ borderColor: m.accent + "66" }}
-              >
-                <div className="text-3xl">{m.icon}</div>
-                <h2 className="mt-2 text-lg font-semibold" style={{ color: m.accent }}>
-                  {m.label}
-                </h2>
-                <p className="mt-1 text-xs text-stone-500">{m.blurb}</p>
-                <div className="mt-4 flex justify-between text-xs text-stone-600">
-                  <span>{c?.products ?? 0} products</span>
-                  <span>{c?.selected ?? 0} selected</span>
-                </div>
-                <div className="mt-2 text-[11px] font-medium uppercase tracking-wide text-stone-400">
-                  {locked ? a?.reason || "Locked" : a?.state || "Open"}
-                </div>
+            const body = (
+              <>
+                <h2 className="font-display text-2xl font-bold text-stone-900">{COPY[p].title}</h2>
+                <p className="mt-1 text-sm text-stone-600">{COPY[p].text}</p>
+                <p className="mt-6 text-sm text-stone-500">
+                  {c?.selected ?? 0} chosen, {c?.products ?? 0} products to browse
+                </p>
+                <p className={`mt-3 text-sm font-bold ${locked ? "text-stone-500" : "text-emerald-700"}`}>
+                  {locked ? a?.reason || "Opens after the previous stage is approved" : c?.selected ? "Continue choosing ›" : "Start choosing ›"}
+                </p>
+              </>
+            );
+            const box = "block rounded-2xl border border-stone-200 p-6";
+            return locked ? (
+              <div key={p} className={`${box} bg-stone-50`}>{body}</div>
+            ) : (
+              <Link key={p} href={SELECTION_PHASE_META[p].route} className={`${box} bg-white transition hover:border-stone-900`}>
+                {body}
               </Link>
             );
           })}
