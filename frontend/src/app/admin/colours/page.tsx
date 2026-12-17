@@ -38,7 +38,16 @@ type Group = {
   finishes: Finish[];
 };
 
-type Category = { id: number; name: string; parent?: number | null; is_active?: boolean };
+type Category = {
+  id: number;
+  /** API field — SelectionCategory uses `label`, not `name` */
+  label: string;
+  name?: string;
+  parent?: number | null;
+  phase?: string;
+  is_active?: boolean;
+  sort_order?: number;
+};
 
 const inputCls = "mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-stone-500 focus:outline-none";
 
@@ -90,9 +99,37 @@ export default function ColoursAdminPage() {
 
   useEffect(() => {
     load();
-    apiFetch("/api/supervisor/selection-categories/?include_inactive=1")
-      .then((d) => setCategories(unwrap<Category>(d)))
-      .catch(() => setCategories([]));
+    // SelectionCategory API returns `label` (not name). Normalise so the dialog always lists them.
+    (async () => {
+      const endpoints = [
+        "/api/supervisor/selection-categories/?include_inactive=1",
+        "/api/office/selection-categories/?include_inactive=1",
+      ];
+      for (const url of endpoints) {
+        try {
+          const d = await apiFetch(url);
+          const rows = unwrap<any>(d).map((c: any) => ({
+            id: Number(c.id),
+            label: String(c.label || c.name || c.key || `Category #${c.id}`),
+            name: String(c.label || c.name || ""),
+            parent: c.parent ?? null,
+            phase: c.phase || "",
+            is_active: c.is_active !== false,
+            sort_order: c.sort_order ?? 0,
+          }));
+          if (rows.length) {
+            setCategories(rows);
+            return;
+          }
+          // empty but successful — still set so UI can say "none found"
+          setCategories(rows);
+          return;
+        } catch {
+          /* try next endpoint */
+        }
+      }
+      setCategories([]);
+    })();
   }, [load]);
 
   const visibleGroups = useMemo(
@@ -321,30 +358,68 @@ export default function ColoursAdminPage() {
               <input type="number" min={0} className={`${inputCls} max-w-[8rem]`} value={g.sort_order ?? 0} onChange={(e) => setGroupForm({ ...g, sort_order: Number(e.target.value) || 0 })} />
             </label>
             <div>
-              <div className="text-sm">Applies to selection categories</div>
+              <div className="text-sm font-medium text-stone-800">Applies to selection categories</div>
+              <p className="mt-0.5 text-xs text-stone-500">
+                Tick the categories this colour group covers. Subcategories are indented under their parent.
+              </p>
               {!categories.length ? (
-                <p className="mt-1 text-xs text-stone-500">No categories found. Create them under Categories first.</p>
+                <p className="mt-2 rounded-lg border border-dashed border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-500">
+                  No categories found. Create them under <strong>Categories</strong> first, then reopen this dialog.
+                </p>
               ) : (
-                <div className="mt-2 grid max-h-48 gap-1 overflow-y-auto rounded-lg border border-stone-200 p-2 sm:grid-cols-2">
-                  {categories.map((c) => {
-                    const on = (g.categories || []).includes(c.id);
-                    return (
-                      <label key={c.id} className="flex items-center gap-2 text-sm">
-                        <input
-                          type="checkbox"
-                          checked={on}
-                          onChange={() =>
-                            setGroupForm({
-                              ...g,
-                              categories: on ? (g.categories || []).filter((x) => x !== c.id) : [...(g.categories || []), c.id],
-                            })
-                          }
-                        />
-                        <span className={c.is_active === false ? "text-stone-400" : ""}>{c.name}</span>
-                      </label>
-                    );
-                  })}
+                <div className="mt-2 grid max-h-56 gap-1 overflow-y-auto rounded-lg border border-stone-200 p-2 sm:grid-cols-2">
+                  {[...categories]
+                    .sort((a, b) => {
+                      // Parents first, then children under parent order
+                      const ap = a.parent ? 1 : 0;
+                      const bp = b.parent ? 1 : 0;
+                      if (ap !== bp) return ap - bp;
+                      return (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.label.localeCompare(b.label);
+                    })
+                    .map((c) => {
+                      const on = (g.categories || []).includes(c.id);
+                      const parent = c.parent ? categories.find((p) => p.id === c.parent) : null;
+                      const title = parent ? `${parent.label} → ${c.label}` : c.label;
+                      return (
+                        <label
+                          key={c.id}
+                          className={`flex items-center gap-2 rounded-md px-1.5 py-1 text-sm hover:bg-stone-50 ${c.parent ? "ml-3" : ""}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={on}
+                            onChange={() =>
+                              setGroupForm({
+                                ...g,
+                                categories: on
+                                  ? (g.categories || []).filter((x) => x !== c.id)
+                                  : [...(g.categories || []), c.id],
+                              })
+                            }
+                          />
+                          <span
+                            className={c.is_active === false ? "text-stone-400" : "text-stone-800"}
+                            title={title}
+                          >
+                            {c.parent ? `↳ ${c.label}` : c.label}
+                            {c.phase ? (
+                              <span className="ml-1 text-[10px] uppercase tracking-wide text-stone-400">
+                                {c.phase}
+                              </span>
+                            ) : null}
+                            {c.is_active === false ? (
+                              <span className="ml-1 text-[10px] text-stone-400">(inactive)</span>
+                            ) : null}
+                          </span>
+                        </label>
+                      );
+                    })}
                 </div>
+              )}
+              {(g.categories || []).length > 0 && (
+                <p className="mt-1 text-xs text-stone-500">
+                  {(g.categories || []).length} categor{(g.categories || []).length === 1 ? "y" : "ies"} selected
+                </p>
               )}
             </div>
           </div>
