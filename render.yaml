@@ -10,7 +10,9 @@
 
 databases:
   - name: reypro-db
-    plan: basic-256mb
+    # 256 MB is too small for this app's catalogue/matrix queries; the database is usually the real
+    # bottleneck, not the API. basic-1gb is the sensible minimum for production.
+    plan: basic-1gb
     databaseName: reypro
     user: reypro
     region: singapore
@@ -27,7 +29,9 @@ services:
   - type: web
     name: reypro-api
     runtime: docker
-    plan: starter
+    # Keep this equal to what you pay for in the Render dashboard. A blueprint sync resets the plan
+    # to whatever is written here (standard = 1 CPU / 2 GB).
+    plan: standard
     region: singapore
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
@@ -48,10 +52,11 @@ services:
           property: connectionString
       - key: RUN_MIGRATIONS
         value: "0"
+      # 1 CPU: 2-3 processes is the ceiling; threads give the concurrency (requests mostly wait on the DB).
       - key: GUNICORN_WORKERS
-        value: "2"
+        value: "3"
       - key: GUNICORN_THREADS
-        value: "4"
+        value: "8"
       - key: USE_SQLITE
         value: "False"
       - key: SECRET_KEY
@@ -101,9 +106,9 @@ services:
       - key: ALLOWED_HOSTS
         value: ".onrender.com"
       - key: CORS_ALLOWED_ORIGINS
-        value: https://reypro.com.au
+        value: https://reypro.com.au,https://www.reypro.com.au
       - key: CSRF_TRUSTED_ORIGINS
-        value: https://reypro.com.au
+        value: https://reypro.com.au,https://www.reypro.com.au
       - key: FRONTEND_URL
         value: https://reypro.com.au
       - key: PUBLIC_APP_ORIGIN
@@ -112,7 +117,9 @@ services:
         value: https://reypro-api.onrender.com
 
       - key: DEFAULT_FROM_EMAIL
-        value: admin@reycorp.com.au
+        value: ReyPro <admin@reycorp.com.au>
+      - key: EMAIL_BACKEND
+        value: django.core.mail.backends.smtp.EmailBackend
       - key: EMAIL_HOST
         value: smtp.gmail.com
       - key: EMAIL_PORT
@@ -120,6 +127,6 @@ services:
       - key: EMAIL_USE_TLS
         value: "True"
       - key: EMAIL_HOST_USER
-        sync: false
+        value: admin@reycorp.com.au
       - key: EMAIL_HOST_PASSWORD
         sync: false
