@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { OfficeShell } from "@/components/office/OfficeShell";
 import { apiFetch, formatMoney, cn } from "@/lib/api";
@@ -65,24 +65,46 @@ export default function ApprovalsPage() {
     window.setTimeout(() => setToast(null), 3500);
   }
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  // The queue is fetched once with a skeleton; every later refresh (poll, tab focus, button, after an
+  // action) updates the table in place. Only `silent === true` is a background refresh — event
+  // objects passed by onClick={load} are ignored on purpose.
+  const loadedOnce = useRef(false);
+  const inFlight = useRef(false);
+
+  const load = useCallback(async (silent?: unknown) => {
+    if (inFlight.current) return; // never stack requests if the server is slow
+    inFlight.current = true;
+    if (!loadedOnce.current && silent !== true) setLoading(true);
+    if (silent !== true) setError(null);
     try {
       const res = await apiFetch<Payload>("/api/supervisor/approvals/?status=all");
       setData(res);
+      setError(null);
+      loadedOnce.current = true;
     } catch (e) {
       console.error(e);
-      setError(e instanceof Error ? e.message : "Failed to load approvals queue");
+      // a failed background poll must not wipe a table the person is looking at
+      if (!loadedOnce.current || silent !== true) {
+        setError(e instanceof Error ? e.message : "Failed to load approvals queue");
+      }
     } finally {
+      inFlight.current = false;
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 25000);
-    return () => clearInterval(t);
+    // Poll quietly, only while the tab is visible, and refresh as soon as the person comes back.
+    const tick = () => {
+      if (!document.hidden) load(true);
+    };
+    const t = setInterval(tick, 30_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [load]);
 
   const rows = (data?.results || []).filter((r) =>
