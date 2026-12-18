@@ -671,6 +671,11 @@ class ClientCatalogProductsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from apps.projects.catalog_cache import cached_get
+
+        return cached_get(request, "client-products", lambda: self._build(request))
+
+    def _build(self, request):
         from apps.projects.serializers import CatalogProductListSerializer
 
         qs = CatalogProduct.objects.filter(is_active=True).select_related(
