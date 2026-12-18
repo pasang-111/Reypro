@@ -422,6 +422,31 @@ type ProjectPickable = {
  * Accepts a bare array or a DRF-style `{ results: [...] }` payload.
  * Prefers the most recently updated active project.
  */
+const ACTIVE_PROJECT_KEY = "rp:active-project";
+export const ACTIVE_PROJECT_EVENT = "reypro:project";
+
+/** The project the client is working in. Pinned so the header bag, pickers and pages all agree. */
+export function getActiveProjectId(): number | null {
+  try {
+    const v = typeof window !== "undefined" ? window.localStorage.getItem(ACTIVE_PROJECT_KEY) : null;
+    return v ? Number(v) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveProjectId(id: number | string | null | undefined) {
+  if (typeof window === "undefined" || !id) return;
+  const next = Number(id);
+  if (!next || getActiveProjectId() === next) return;
+  try {
+    window.localStorage.setItem(ACTIVE_PROJECT_KEY, String(next));
+  } catch {
+    /* storage unavailable */
+  }
+  window.dispatchEvent(new CustomEvent(ACTIVE_PROJECT_EVENT, { detail: { id: next } }));
+}
+
 export function pickProject<T extends ProjectPickable>(
   list: T[] | { results?: T[] } | null | undefined
 ): T | null {
@@ -431,6 +456,11 @@ export function pickProject<T extends ProjectPickable>(
       ? list!.results!
       : [];
   if (!rows.length) return null;
+  // Honour the project the client is already working in, so the header bag, pickers and pages never
+  // disagree when a client has several projects and updated_at keeps changing which one is "latest".
+  const pinned = getActiveProjectId();
+  const mine = pinned ? rows.find((p: any) => Number(p.id) === pinned) : undefined;
+  if (mine) return mine;
   const active = rows.filter((p) => p.is_active !== false);
   const pool = active.length ? active : rows;
   const sorted = [...pool].sort((a, b) => {
@@ -438,5 +468,7 @@ export function pickProject<T extends ProjectPickable>(
     const tb = b.updated_at ? Date.parse(b.updated_at) : 0;
     return tb - ta;
   });
-  return sorted[0] || null;
+  const chosen = sorted[0] || null;
+  if (chosen) setActiveProjectId((chosen as any).id);
+  return chosen;
 }
