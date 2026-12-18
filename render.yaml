@@ -16,6 +16,14 @@ databases:
     region: singapore
 
 services:
+  # Render Key Value (Redis) - shared cache for the catalogue. Same region as the API.
+  - type: keyvalue
+    name: reypro-cache
+    plan: starter
+    region: singapore
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []   # internal connections only
+
   - type: web
     name: reypro-api
     runtime: docker
@@ -24,6 +32,8 @@ services:
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
     healthCheckPath: /api/health/
+    # Migrate ONCE per deploy (before the new version takes traffic) instead of on every boot.
+    preDeployCommand: python manage.py migrate --noinput
     disk:
       name: reypro-media
       mountPath: /app/media
@@ -31,6 +41,17 @@ services:
     envVars:
       - key: DEBUG
         value: "False"
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: reypro-cache
+          property: connectionString
+      - key: RUN_MIGRATIONS
+        value: "0"
+      - key: GUNICORN_WORKERS
+        value: "2"
+      - key: GUNICORN_THREADS
+        value: "4"
       - key: USE_SQLITE
         value: "False"
       - key: SECRET_KEY
@@ -80,18 +101,18 @@ services:
       - key: ALLOWED_HOSTS
         value: ".onrender.com"
       - key: CORS_ALLOWED_ORIGINS
-        value: https://your-app.vercel.app
+        value: https://reypro.com.au
       - key: CSRF_TRUSTED_ORIGINS
-        value: https://your-app.vercel.app
+        value: https://reypro.com.au
       - key: FRONTEND_URL
-        value: https://your-app.vercel.app
+        value: https://reypro.com.au
       - key: PUBLIC_APP_ORIGIN
-        value: https://your-app.vercel.app
+        value: https://reypro.com.au
       - key: PUBLIC_API_URL
         value: https://reypro-api.onrender.com
 
       - key: DEFAULT_FROM_EMAIL
-        value: ReyPro <noreply@yourdomain.com>
+        value: admin@reycorp.com.au
       - key: EMAIL_HOST
         value: smtp.gmail.com
       - key: EMAIL_PORT
