@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { ProgressRing } from "@/components/ProgressTimeline";
-import { apiFetch, formatMoney, cn } from "@/lib/api";
+import { apiFetch, apiFetchCached, formatMoney, cn } from "@/lib/api";
+import { pickProject } from "@/lib/stages";
 import {
   STAGE_LABELS,
   STAGE_ORDER,
@@ -41,16 +42,16 @@ export default function ClientHomePage() {
     let cancelled = false;
     (async () => {
       try {
-        const raw = await apiFetch<ProjectSummary[] | { results: ProjectSummary[] }>(
+        // cached list (shared with the header) and the SAME project the cart/pickers use
+        const raw = await apiFetchCached<ProjectSummary[] | { results: ProjectSummary[] }>(
           "/api/client/projects/"
         );
         if (cancelled) return;
-        const list = Array.isArray(raw) ? raw : raw?.results || [];
-        if (!list.length) {
+        const first = pickProject(raw as any) as ProjectSummary | null;
+        if (!first) {
           setLoading(false);
           return;
         }
-        const first = list[0];
 
         const [detail, sels] = await Promise.all([
           apiFetch<ProjectDetail>(`/api/client/projects/${first.id}/`),
