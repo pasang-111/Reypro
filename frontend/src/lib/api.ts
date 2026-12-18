@@ -328,8 +328,22 @@ export function unwrap<T = any>(data: any): T[] {
   return [];
 }
 
-/** Absolute media URL — uses NEXT_PUBLIC_MEDIA_URL or NEXT_PUBLIC_API_URL */
-export function mediaUrl(path?: string | null): string {
+/** Widths the backend thumbnail endpoint (/thumb/<w>/...) will produce. */
+export type ThumbWidth = 160 | 320 | 480 | 800 | 1200;
+
+/**
+ * Absolute media URL — uses NEXT_PUBLIC_MEDIA_URL or NEXT_PUBLIC_API_URL.
+ * Pass a width for lists/grids: the server returns a small cached WebP instead of the multi‑MB original.
+ */
+export function mediaUrl(path?: string | null, width?: ThumbWidth): string {
+  const full = mediaUrlFull(path);
+  if (!width || !full) return full;
+  const base = getMediaBase();
+  const prefix = `${base}/media/`;
+  return full.startsWith(prefix) ? `${base}/thumb/${width}/${full.slice(prefix.length)}` : full;
+}
+
+function mediaUrlFull(path?: string | null): string {
   if (path == null) return "";
   let p = String(path).trim();
   if (!p) return "";
