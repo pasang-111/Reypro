@@ -8,7 +8,7 @@ import { MarketCard, ProductDetail, finishInfo } from "@/components/client/marke
 import { apiFetch, cn, mediaUrl, peekCache, storeCache } from "@/lib/api";
 import { roleForPath } from "@/lib/auth-storage";
 import { CART_EVENT } from "@/components/client/CartButton";
-import { setActiveProjectId } from "@/lib/stages";
+import { setActiveProjectId, getActiveProjectId, clearActiveProjectId } from "@/lib/stages";
 import {
   phasePricingMode,
   type SelectionPhase,
@@ -239,7 +239,10 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
 
    const writes = useRef(0);
   const load = useCallback(async (silent = false) => {
-    const path = `/api/client/marketplace-bootstrap/?phase=${phase}`;
+    // Ask for the SAME project the bag is showing, so "add" and "bag" can never disagree.
+    const pinned = getActiveProjectId();
+    const basePath = `/api/client/marketplace-bootstrap/?phase=${phase}`;
+    const path = pinned ? `${basePath}&project=${pinned}` : basePath;
     const seq = writes.current;
     if (!silent) setLoading(true);
     setError(null);
@@ -317,7 +320,18 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       // Paint the last known data at once, then refresh in the background.
       const cached = silent ? undefined : peekCache<any>(path);
       if (cached) apply(cached);
-      const fresh = await apiFetch<any>(path);
+      let fresh: any;
+      try {
+        fresh = await apiFetch<any>(path);
+      } catch (e) {
+        // remembered project is not this account's (old login): forget it and use the default
+        if (pinned && /project not found/i.test(e instanceof Error ? e.message : "")) {
+          clearActiveProjectId();
+          fresh = await apiFetch<any>(basePath);
+        } else {
+          throw e;
+        }
+      }
       if (seq !== writes.current) return; // a newer click is in progress
       storeCache(path, roleForPath(), fresh);
       apply(fresh);
