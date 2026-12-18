@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { apiFetch, apiFetchCached, formatMoney } from "@/lib/api";
 import { SelectionGroups } from "@/components/client/SelectionGroups";
-import { pickProject } from "@/lib/stages";
+import { pickProject, ACTIVE_PROJECT_EVENT } from "@/lib/stages";
 
 export const CART_EVENT = "reypro:cart";
 
@@ -21,6 +21,13 @@ export function CartButton() {
     apiFetchCached("/api/client/projects/")
       .then((d) => setPid((pickProject(d) as any)?.id ?? null))
       .catch(() => {});
+    // follow the project the client is working in, so the bag never points at a different one
+    const onProject = (e: Event) => {
+      const id = (e as CustomEvent).detail?.id;
+      if (id) { lastCart = null; setCart(null); setPid(Number(id)); }
+    };
+    window.addEventListener(ACTIVE_PROJECT_EVENT, onProject);
+    return () => window.removeEventListener(ACTIVE_PROJECT_EVENT, onProject);
   }, []);
 
   const load = useCallback(async () => {
@@ -28,8 +35,9 @@ export function CartButton() {
     try {
       lastCart = await apiFetch(`/api/client/projects/${pid}/cart/`);
       setCart(lastCart);
+      setNotes([]);
     } catch (e: any) {
-      setNotes([e.message]);
+      setNotes([e.message || "Could not load your bag."]);
     }
   }, [pid]);
 
@@ -100,6 +108,7 @@ export function CartButton() {
               Your bag <button type="button" aria-label="Close" onClick={() => setOpen(false)}>✕</button>
             </div>
             <div className="flex-1 overflow-y-auto p-4">
+              {!count && notes.length > 0 && <p role="alert" className="mb-2 text-sm text-rose-700">{notes[0]}</p>}
               {!count && <p className="text-sm text-stone-500">Your bag is waiting for something lovely. <Link className="underline" href="/client/selections">Choose products</Link></p>}
               {cart?.phases.map((p: any) => (
                 <section key={p.phase} className="mb-4">
