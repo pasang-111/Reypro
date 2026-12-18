@@ -20,6 +20,7 @@ from apps.core.email_utils import (
     notify_password_reset_request,
     notify_password_changed,
 )
+from apps.core.background import run_in_background
 from apps.supervisor.models import AuditLog
 from .models import UserProfile, Role
 
@@ -31,6 +32,15 @@ def _client_ip(request):
     if xff:
         return xff.split(",")[0].strip()
     return request.META.get("REMOTE_ADDR")
+
+
+def _write_login_audit(user_id, ip, user_agent):
+    AuditLog.objects.create(
+        actor_id=user_id,
+        action="LOGIN",
+        ip_address=ip,
+        metadata={"user_agent": user_agent},
+    )
 
 
 def _tokens_for(user):
@@ -149,11 +159,9 @@ class LoginView(APIView):
 
         ip = _client_ip(request)
         notify_login(user, ip=ip)
-        AuditLog.objects.create(
-            actor=user,
-            action="LOGIN",
-            ip_address=ip,
-            metadata={"user_agent": request.META.get("HTTP_USER_AGENT", "")[:200]},
+        # The audit row is bookkeeping: write it after the response is on its way, not before.
+        run_in_background(
+            _write_login_audit, user.pk, ip, request.META.get("HTTP_USER_AGENT", "")[:200]
         )
 
         tokens = _tokens_for(user)
