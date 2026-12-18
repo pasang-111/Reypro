@@ -2,6 +2,7 @@
 Django settings for Reypro integrated portal.
 """
 import os
+import sys
 from pathlib import Path
 from datetime import timedelta
 from urllib.parse import urlparse, unquote
@@ -162,6 +163,14 @@ if _redis_url:
     DJANGO_REDIS_IGNORE_EXCEPTIONS = True
 else:
     CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+
+
+# Background tasks (apps.core.background): run inline for tests / SQLite / when forced, threaded otherwise.
+BACKGROUND_SYNC = (
+    os.getenv("BACKGROUND_SYNC", "").lower() in ("1", "true", "yes")
+    or os.getenv("USE_SQLITE", "True").lower() in ("1", "true", "yes")
+    or "test" in sys.argv
+)
 
 AUTH_USER_MODEL = "accounts.User"
 
