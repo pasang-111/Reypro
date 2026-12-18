@@ -164,15 +164,15 @@ function finishForColour(p: CatalogProduct, colour: string): FinishOpt | null {
 
 /** Pick the product photo tagged with this colour; fall back to the main image. */
 function photoForColour(p: CatalogProduct, colour?: string): string {
-  const main = mediaUrl((p as any).display_image_url || (p as any).image_url);
+  const main = mediaUrl((p as any).display_image_url || (p as any).image_url, 480);
   const imgs = Array.isArray((p as any).images) ? ((p as any).images as any[]) : [];
   const key = (colour || "").trim().toLowerCase();
   const fin = finishOptionsFor(p as any).find((o) => (o.name || "").toLowerCase() === key);
   const own = fin?.image_url;
-  if (own) return mediaUrl(own);
+  if (own) return mediaUrl(own, 480);
   if (!key || !imgs.length) return main;
   const norm = (im: any) => ({
-    url: mediaUrl(typeof im === "string" ? im : im?.url || im?.display_url || im?.image_url || ""),
+    url: mediaUrl(typeof im === "string" ? im : im?.url || im?.display_url || im?.image_url || "", 480),
     label: String(typeof im === "string" ? "" : im?.colour_label || "").trim().toLowerCase(),
     finish: typeof im === "string" ? null : im?.colour_finish ?? null,
   });
@@ -198,6 +198,7 @@ function ProductImage({ src, name, icon }: { src?: string; name: string; icon?: 
 }
 
 import { CART_EVENT } from "@/components/client/CartButton";
+import { setActiveProjectId } from "@/lib/stages";
 
 export function SelectionPicker({
   projectId,
@@ -288,6 +289,11 @@ export function SelectionPicker({
     load();
   }, [load]);
 
+  // keep the header bag on the project this picker is adding to
+  useEffect(() => {
+    if (!staffMode) setActiveProjectId(projectId);
+  }, [projectId, staffMode]);
+
   /* ── derived: category tree ───────────────── */
   const tree = useMemo<CategoryNode[]>(() => {
     const map = new Map<number, CategoryNode>();
@@ -322,6 +328,7 @@ export function SelectionPicker({
   }, [products]);
 
   const cartLines = useMemo(() => Object.values(cart), [cart]);
+  const inCartIds = useMemo(() => new Set(cartLines.map((l) => l.catalog_product_id)), [cartLines]);
 
   // category id -> count of selected lines
   const pickedByCat = useMemo(() => {
@@ -364,6 +371,8 @@ export function SelectionPicker({
   const searching = q.length > 0;
   const catNode = activeCat === null ? null : tree.find((c) => c.id === activeCat) || null;
 
+  const PAGE = 36;
+  const [shown, setShown] = useState(PAGE);
   const visibleProducts = useMemo(() => {
     let list: CatalogProduct[];
     if (searching) list = products;
@@ -383,6 +392,7 @@ export function SelectionPicker({
     }
     return list;
   }, [products, catNode, activeSub, onlyIncluded, searching, q]);
+  useEffect(() => setShown(PAGE), [catNode, activeSub, onlyIncluded, q]);
 
   /* ── actions ──────────────────────────────── */
   function openCategory(id: number) {
@@ -877,8 +887,9 @@ export function SelectionPicker({
               No products match. Try another sub-category or clear your search.
             </div>
           ) : (
+            <>
             <div className="rc-stagger-auto grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {visibleProducts.map((p) => {
+              {visibleProducts.slice(0, shown).map((p) => {
                 const colours = coloursFor(p);
                 const finishOpts = finishOptionsFor(p as any);
                 // Default display price from first available finish or product
@@ -892,7 +903,7 @@ export function SelectionPicker({
                   p.is_upgrade ||
                   price > 0
                 );
-                const selected = cartLines.some((l) => l.catalog_product_id === p.id);
+                const selected = inCartIds.has(p.id);
                 return (
                   <div
                     key={p.id}
@@ -936,10 +947,10 @@ export function SelectionPicker({
                       {p.description && <p className="mt-2 line-clamp-2 text-xs text-stone-500">{p.description}</p>}
 
                       {!staffMode ? (
-                        <button type="button" disabled={readOnly || saving || cartLines.some((l) => l.catalog_product_id === p.id)}
+                        <button type="button" disabled={readOnly || saving || inCartIds.has(p.id)}
                           onClick={() => cartCall("add/", "POST", { catalog_product: p.id })}
                           className="mt-4 rounded-xl bg-[var(--rc-charcoal)] py-2 text-sm font-semibold text-white disabled:opacity-50">
-                          {cartLines.some((l) => l.catalog_product_id === p.id) ? "In your cart" : "Add to cart"}
+                          {inCartIds.has(p.id) ? "In your cart" : "Add to cart"}
                         </button>
                       ) : (
                       <div className="mt-4">
@@ -996,6 +1007,15 @@ export function SelectionPicker({
                 );
               })}
             </div>
+            {visibleProducts.length > shown && (
+              <div className="mt-6 text-center">
+                <button type="button" onClick={() => setShown((n) => n + PAGE)}
+                  className="rounded-xl border border-stone-300 bg-white px-5 py-2.5 text-sm font-semibold text-stone-700 hover:border-[var(--rc-gold)]">
+                  Show more ({visibleProducts.length - shown} left)
+                </button>
+              </div>
+            )}
+          </>
           )}
 
           {!searching && catNode && (
