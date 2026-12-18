@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
 import { apiFetch, formatMoney, unwrap } from "@/lib/api";
 import { Button, Modal } from "@/components/ui/primitives";
@@ -84,8 +84,10 @@ export default function ColoursAdminPage() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
 
+  // true after the first successful/failed load: later reloads refresh in place, no skeleton flash
+  const loadedOnce = useRef(false);
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
     try {
       const data = await apiFetch("/api/office/colour-groups/");
       setGroups(unwrap<Group>(data));
@@ -93,6 +95,7 @@ export default function ColoursAdminPage() {
     } catch (e: any) {
       setError(e?.message || String(e));
     } finally {
+      loadedOnce.current = true;
       setLoading(false);
     }
   }, []);
