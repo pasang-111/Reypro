@@ -117,6 +117,8 @@ export function clearAccessToken(scope?: AuthRole | "all"): void {
   if (!hasWindow()) return;
   const s = scope ?? roleForPath();
   const slots: AuthRole[] = s === "all" ? ["client", "staff"] : [s];
+  // the remembered project belongs to whoever was signed in, so it never leaks to the next login
+  if (slots.includes("client")) localStorage.removeItem("rp:active-project");
   for (const r of slots) {
     localStorage.removeItem(KEYS[r].access);
     localStorage.removeItem(KEYS[r].refresh);
