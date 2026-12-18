@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ReactNode, useEffect, useState } from "react";
 import { apiFetch, apiFetchCached, cn } from "@/lib/api";
-import { clearAccessToken } from "@/lib/auth-storage";
+import { clearAccessToken, getAuthUser } from "@/lib/auth-storage";
 import { NotificationBar } from "@/components/shared/NotificationBar";
 import type { UserMe, Brand } from "@/lib/types";
 
@@ -74,9 +74,17 @@ export function OfficeShell({
   const pathname = usePathname();
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [user, setUser] = useState<UserMe | null>(null);
-  const [brands, setBrands] = useState<Brand[]>([]);
-  const [activeBrandId, setActiveBrandId] = useState<number | null>(null);
+  // Paint instantly from the user saved at login; the cached /me call below only refreshes it.
+  const [user, setUser] = useState<UserMe | null>(() => getAuthUser<UserMe>("staff"));
+  const [brands, setBrands] = useState<Brand[]>(() => {
+    const u = getAuthUser<UserMe>("staff");
+    return ((u?.brands || u?.profile?.brands || []) as Brand[]);
+  });
+  const [activeBrandId, setActiveBrandId] = useState<number | null>(() => {
+    const u = getAuthUser<UserMe>("staff");
+    const b = ((u?.brands || u?.profile?.brands || []) as Brand[]);
+    return b.length ? b[0].id : null;
+  });
 
   useEffect(() => {
     apiFetchCached<UserMe>("/api/auth/me/", { ttlMs: 5 * 60_000 })
