@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { apiFetch, cn } from "@/lib/api";
 import { Badge, Button, EmptyState, Input, Modal, Select } from "@/components/ui/primitives";
 
@@ -74,16 +74,19 @@ export function UsersAdmin() {
     window.setTimeout(() => setToast(null), 2500);
   };
 
+  // true after the first successful/failed load: later reloads refresh in place, no skeleton flash
+  const loadedOnce = useRef(false);
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
     try {
       const data = await apiFetch<UserRow[] | { results: UserRow[] }>(
         "/api/supervisor/users/"
       );
       setUsers(Array.isArray(data) ? data : data?.results || []);
     } catch {
-      setUsers([]);
+      if (!loadedOnce.current) setUsers([]);
     } finally {
+      loadedOnce.current = true;
       setLoading(false);
     }
   }, []);
