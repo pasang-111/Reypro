@@ -1,11 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { API_BASE } from "@/lib/api";
+import { API_BASE, primeCached } from "@/lib/api";
+import { storeSession } from "@/lib/auth-storage";
 
 const API = API_BASE;
+const STAFF_ROLES = ["OFFICE", "ADMIN", "SUPER_ADMIN"];
 
 export default function LoginPage() {
   const router = useRouter();
@@ -14,42 +16,72 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
+  // Download the code for every possible landing page while the person is typing their password,
+  // so the move after sign-in does not have to wait for JavaScript chunks (production builds only).
+  useEffect(() => {
+    for (const href of ["/admin", "/client", "/supervisor/dashboard"]) {
+      try {
+        router.prefetch(href);
+      } catch {
+        /* prefetch is best-effort */
+      }
+    }
+  }, [router]);
+
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (loading) return;
     setError("");
     setLoading(true);
+    let navigating = false;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 25_000);
     try {
       const res = await fetch(`${API}/api/auth/login/`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
+        signal: ctrl.signal,
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.detail || "Login failed");
         return;
       }
-      const { storeSession } = await import("@/lib/auth-storage");
+
       // Saves into the client OR staff slot only; the other session stays logged in.
       const slot = storeSession(data);
+      // /api/auth/me/ returns exactly this payload: hand it to the shell so it paints the name,
+      // role and brands immediately instead of asking the server again.
+      if (data.user) primeCached("/api/auth/me/", data.user, slot);
+
       const roleRaw = String(data.user?.role || data.user?.profile?.role || "").toUpperCase();
       const isClient = slot === "client";
       // Return to the page that sent us here, if it belongs to this user's portal
       const next = new URLSearchParams(window.location.search).get("next") || "";
       const nextIsClient = next === "/client" || next.startsWith("/client/");
+      let target: string;
       if (next.startsWith("/") && !next.startsWith("//") && nextIsClient === isClient) {
-        router.push(next);
+        target = next;
       } else if (isClient) {
-        router.push("/client");
-      } else if (["OFFICE", "ADMIN", "SUPER_ADMIN"].includes(roleRaw)) {
-        router.push("/office");
+        target = "/client";
+      } else if (STAFF_ROLES.includes(roleRaw)) {
+        target = "/admin"; // straight to the dashboard (no /office redirect hop)
       } else {
-        router.push("/supervisor/dashboard");
+        target = "/supervisor/dashboard";
       }
-    } catch {
-      setError("Network error — is the API running?");
+      // Keep the button on "Signing in…" until the next screen takes over.
+      navigating = true;
+      router.push(target);
+    } catch (err: any) {
+      setError(
+        err?.name === "AbortError"
+          ? "The server is taking too long to respond. Please try again."
+          : "Network error — is the API running?"
+      );
     } finally {
-      setLoading(false);
+      clearTimeout(timer);
+      if (!navigating) setLoading(false);
     }
   }
 
