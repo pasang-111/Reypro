@@ -8,6 +8,7 @@ import { MarketCard, ProductDetail, finishInfo } from "@/components/client/marke
 import { apiFetch, cn, mediaUrl, peekCache, storeCache } from "@/lib/api";
 import { roleForPath } from "@/lib/auth-storage";
 import { CART_EVENT } from "@/components/client/CartButton";
+import { setActiveProjectId } from "@/lib/stages";
 import {
   phasePricingMode,
   type SelectionPhase,
@@ -204,6 +205,11 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [toast, setToast] = useState<string | null>(null);
+
+  // keep the header bag on the project this marketplace is adding to
+  useEffect(() => {
+    if (projectId) setActiveProjectId(projectId);
+  }, [projectId]);
 
   /** Navigation state – hierarchical drill-down */
   const [activeTopId, setActiveTopId] = useState<number | null>(null);
