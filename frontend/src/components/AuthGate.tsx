@@ -39,6 +39,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [pathname, isPublic]);
 
   if (isPublic) return <>{children}</>;
-  if (!mounted || !hasLiveSession(roleForPath(pathname))) return null;
+  // A themed blank (not `null`) so a full page load never flashes white while the session is checked.
+  if (!mounted || !hasLiveSession(roleForPath(pathname))) {
+    return <div className="min-h-screen bg-[var(--rc-bg)]" aria-busy="true" />;
+  }
   return <>{children}</>;
 }
