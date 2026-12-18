@@ -1,17 +1,6 @@
-"use client";
+import { redirect } from "next/navigation";
 
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
-
-/** Office is merged into Admin UI — single staff shell. */
+/** Office is merged into Admin UI — single staff shell. Server-side redirect: no client hop. */
 export default function OfficeRedirectPage() {
-  const router = useRouter();
-  useEffect(() => {
-    router.replace("/admin");
-  }, [router]);
-  return (
-    <div className="flex min-h-screen items-center justify-center text-sm text-stone-500">
-      Redirecting to Admin…
-    </div>
-  );
+  redirect("/admin");
 }
