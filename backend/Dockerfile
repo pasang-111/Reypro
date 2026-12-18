@@ -23,6 +23,7 @@ RUN python manage.py collectstatic --noinput || true
 
 EXPOSE 8000
 
-# start.sh: optional migrate (RUN_MIGRATIONS) then gunicorn (gthread)
-RUN chmod +x /app/start.sh
-CMD ["/app/start.sh"]
+# No start script file: the start command is inline, so there is nothing that can be mangled by
+# Windows line endings, a missing shebang or a lost executable bit ("exec format error").
+# RUN_MIGRATIONS=1 (default) migrates on boot; Render sets it to 0 and migrates in preDeployCommand.
+CMD ["sh", "-c", "if [ \"${RUN_MIGRATIONS:-1}\" = \"1\" ]; then python manage.py migrate --noinput; fi; exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers ${GUNICORN_WORKERS:-2} --worker-class gthread --threads ${GUNICORN_THREADS:-4} --timeout ${GUNICORN_TIMEOUT:-60} --keep-alive 5 --max-requests 1000 --max-requests-jitter 100 --access-logfile -"]
