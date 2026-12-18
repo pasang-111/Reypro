@@ -8,3 +8,6 @@ class ProjectsConfig(AppConfig):
 
     def ready(self):
         import apps.projects.signals  # noqa: F401
+        from apps.projects.catalog_cache import connect_signals
+
+        connect_signals()
