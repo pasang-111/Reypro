@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
+import { setActiveProjectId } from "@/lib/stages";
 import { apiFetch, formatMoney, cn, apiBlob, saveBlob, mediaUrl } from "@/lib/api";
 import {
   STAGE_LABELS,
@@ -62,7 +63,7 @@ function PhaseRecords({ projectId, stageKey, documents, items, phase }: {
               <li key={l.id} className="flex gap-3 px-4 py-3">
                 {l.display_image_url && (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={mediaUrl(l.display_image_url)} alt="" className="h-14 w-14 rounded-lg object-cover" />
+                  <img loading="lazy" decoding="async" src={mediaUrl(l.display_image_url)} alt="" className="h-14 w-14 rounded-lg object-cover" />
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium">{l.name}</div>
@@ -170,6 +171,7 @@ export default function ClientStageDetailPage() {
         apiFetch<ClientStageDetail>(`/api/client/projects/${projectId}/stages/${stageKey}/`),
       ]);
       setProject(proj);
+      setActiveProjectId(projectId);
       setDetail(stage);
     } catch (e: any) {
       setError(e.message || "Could not load stage");
