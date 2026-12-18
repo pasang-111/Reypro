@@ -2,6 +2,7 @@
 Staff CRUD for clients (role=client users).
 Mounted at /api/supervisor/clients/
 """
+from apps.projects.pricing import with_pricing_memo
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Count, Q
@@ -258,6 +259,7 @@ class ClientProjectDetailView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @with_pricing_memo
     def get(self, request, pk):
         project = _get_client_project(request.user, pk)
         if not project:
@@ -1522,6 +1524,7 @@ class ClientProjectColoursView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @with_pricing_memo
     def get(self, request, pk):
         project = _get_client_project(request.user, pk)
         if not project:
@@ -1599,6 +1602,7 @@ class ClientProjectPaymentsView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @with_pricing_memo
     def get(self, request, pk):
         project = _get_client_project(request.user, pk)
         if not project:
