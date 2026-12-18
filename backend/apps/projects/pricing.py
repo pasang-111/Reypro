@@ -40,6 +40,18 @@ def pricing_memo():
         _MEMO.reset(token)
 
 
+def with_pricing_memo(fn):
+    """Decorator: run a read-only view/builder inside pricing_memo()."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with pricing_memo():
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
 def _memoised(key, fn):
     memo = _MEMO.get()
     if memo is None:
@@ -586,6 +598,13 @@ def finish_options_for_product(project, product, package: str | None = None) -> 
 
 
 def phase_pricing_mode(project, phase_key: str | None) -> str:
+    return _memoised(
+        ("pmode", getattr(project, "pk", None), phase_key),
+        lambda: _phase_pricing_mode_uncached(project, phase_key),
+    )
+
+
+def _phase_pricing_mode_uncached(project, phase_key: str | None) -> str:
     """Return pricing_mode for a selection phase: 'none' | 'package_priced'.
 
     Looks up ProjectPhase on the project's workflow first, then falls back to
