@@ -4,8 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { ProgressRing } from "@/components/ProgressTimeline";
-import { apiFetch, apiFetchCached, formatMoney, cn } from "@/lib/api";
-import { pickProject } from "@/lib/stages";
+import { swrFetch, formatMoney, cn } from "@/lib/api";
+import { pickProject, getActiveProjectId } from "@/lib/stages";
 import {
   STAGE_LABELS,
   STAGE_ORDER,
@@ -38,37 +38,62 @@ export default function ClientHomePage() {
 
   const [extraSelections, setExtraSelections] = useState<SelectionItem[]>([]);
 
-   useEffect(() => {
+  useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        // cached list (shared with the header) and the SAME project the cart/pickers use
-        const raw = await apiFetchCached<ProjectSummary[] | { results: ProjectSummary[] }>(
-          "/api/client/projects/"
-        );
+    const role = "client" as const;
+    const jobs: Promise<unknown>[] = [];
+    let startedId: number | null = null;
+
+    // Detail + selections load IN PARALLEL, each painting remembered data first (stale-while-revalidate).
+    const startProject = (id: number) => {
+      if (startedId === id) return;
+      startedId = id;
+      jobs.push(
+        swrFetch<ProjectDetail>(
+          `/api/client/projects/${id}/`,
+          (d) => {
+            if (cancelled) return;
+            setProject(d);
+            setLoading(false);
+          },
+          { role }
+        ).catch(() => {})
+      );
+      jobs.push(
+        swrFetch<SelectionItem[] | { results: SelectionItem[] }>(
+          `/api/client/projects/${id}/selections/`,
+          (sels) => {
+            if (cancelled) return;
+            setExtraSelections(Array.isArray(sels) ? sels : (sels as any)?.results || []);
+          },
+          { role }
+        ).catch(() => {})
+      );
+    };
+
+    // Start on the project the client already works in WITHOUT waiting for the project list.
+    const pinned = getActiveProjectId();
+    if (pinned) startProject(pinned);
+
+    // The list confirms (or corrects) which project to show.
+    const listJob = swrFetch<ProjectSummary[] | { results: ProjectSummary[] }>(
+      "/api/client/projects/",
+      (raw) => {
         if (cancelled) return;
         const first = pickProject(raw as any) as ProjectSummary | null;
-        if (!first) {
-          setLoading(false);
-          return;
-        }
+        if (first) startProject(first.id);
+      },
+      { role }
+    ).catch(() => {
+      /* offline / unauth */
+    });
 
-        const [detail, sels] = await Promise.all([
-          apiFetch<ProjectDetail>(`/api/client/projects/${first.id}/`),
-          apiFetch<SelectionItem[] | { results: SelectionItem[] }>(
-            `/api/client/projects/${first.id}/selections/`
-          ).catch(() => [] as SelectionItem[]),
-        ]);
-        if (cancelled) return;
-        setProject(detail);
-        const arr = Array.isArray(sels) ? sels : (sels as any)?.results || [];
-        setExtraSelections(arr);
-      } catch {
-        /* offline / unauth */
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
+    Promise.allSettled([listJob, ...jobs]).then(async () => {
+      // jobs started from inside the list callback exist by now; wait for them too
+      await Promise.allSettled(jobs);
+      if (!cancelled) setLoading(false);
+    });
+
     return () => {
       cancelled = true;
     };
