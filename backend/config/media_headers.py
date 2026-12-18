@@ -22,7 +22,7 @@ class MediaCrossOriginMiddleware:
         if request.path.startswith(self.prefix):
             response["Cross-Origin-Resource-Policy"] = "cross-origin"
             response["Access-Control-Allow-Origin"] = "*"
-            response["Cache-Control"] = "public, max-age=86400"
+            response["Cache-Control"] = "public, max-age=604800"
         return response
 
 
