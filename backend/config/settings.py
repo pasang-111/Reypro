@@ -81,7 +81,15 @@ def _expand_render_host(host: str) -> str:
         return host
     region = (os.getenv("DB_REGION") or os.getenv("RENDER_REGION") or "singapore").strip()
     if host.startswith("dpg-") and ".render.com" not in host:
-        return f"{host}.{region}-postgres.render.com"
+        # The short name is Render's PRIVATE network address: faster and not exposed to the internet.
+        # Only fall back to the public hostname when the private one does not resolve from here.
+        import socket
+
+        try:
+            socket.getaddrinfo(host, None)
+            return host
+        except OSError:
+            return f"{host}.{region}-postgres.render.com"
     return host
 
 
