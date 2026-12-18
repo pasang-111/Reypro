@@ -23,5 +23,6 @@ RUN python manage.py collectstatic --noinput || true
 
 EXPOSE 8000
 
-# Migrate on start, then run gunicorn
-CMD ["sh", "-c", "python manage.py migrate --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000} --workers 3 --timeout 120"]
+# start.sh: optional migrate (RUN_MIGRATIONS) then gunicorn (gthread)
+RUN chmod +x /app/start.sh
+CMD ["/app/start.sh"]
