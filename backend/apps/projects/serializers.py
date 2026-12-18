@@ -754,6 +754,7 @@ class CatalogProductSerializer(serializers.ModelSerializer):
         for f in finishes.values():
             by_name.setdefault((f.name or "").strip().lower(), f)
             by_name.setdefault((f.slug or "").strip().lower(), f)
+        new_rows = []
         for row in gallery:
             finish = finishes.get(row.get("colour_finish_id"))
             label = row["colour_label"]
@@ -769,7 +770,10 @@ class CatalogProductSerializer(serializers.ModelSerializer):
                 sort_order=row["sort_order"],
             )
             assign_parsed(img, row["kind"], row["payload"])  # file -> saved to media/catalog/
-            img.save()
+            new_rows.append(img)
+        # one INSERT for the whole gallery instead of one per photo
+        if new_rows:
+            CatalogProductImage.objects.bulk_create(new_rows)
 
     def _apply_single_image(self, product):
         single = getattr(self, "_single_image", None)
