@@ -162,6 +162,16 @@ export async function apiFetchCached<T = any>(
 }
 
 /**
+ * Seed the short-lived cache with data we already have (e.g. the user returned by /login),
+ * so the first screen after login does not ask the server for it again.
+ * Call AFTER the new access token has been stored (the cache key includes the token tail).
+ */
+export function primeCached(path: string, data: any, role: AuthRole) {
+  const key = `${role}:${(getAccessToken(role) || "").slice(-16)}:${path}`;
+  apiCache.set(key, { t: Date.now(), data });
+}
+
+/**
  * STALE-WHILE-REVALIDATE: remembers the last response per endpoint (memory + sessionStorage, so it
  * survives navigation AND a browser refresh). Screens paint the remembered data instantly and
  * refresh it in the background, so revisiting a page shows real content instead of skeletons.
