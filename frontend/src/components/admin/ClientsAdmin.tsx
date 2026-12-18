@@ -5,7 +5,7 @@
  * Detail view lives at /admin/clients/[slug].
  */
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { apiFetch, cn } from "@/lib/api";
 import { Badge, Button, EmptyState, Input, Modal } from "@/components/ui/primitives";
 
@@ -76,8 +76,10 @@ export function ClientsAdmin() {
     window.setTimeout(() => setToast(null), 2500);
   };
 
+  // true after the first successful/failed load: later reloads refresh in place, no skeleton flash
+  const loadedOnce = useRef(false);
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
     try {
       const [clientData, brandData] = await Promise.all([
         apiFetch<ClientRow[] | { results: ClientRow[] }>("/api/supervisor/clients/"),
@@ -89,8 +91,9 @@ export function ClientsAdmin() {
       const blist = Array.isArray(brandData) ? brandData : (brandData as { results?: BrandOption[] })?.results || [];
       setBrands(blist);
     } catch {
-      setClients([]);
+      if (!loadedOnce.current) setClients([]);
     } finally {
+      loadedOnce.current = true;
       setLoading(false);
     }
   }, []);
