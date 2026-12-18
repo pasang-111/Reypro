@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { apiFetch, apiFetchCached, formatMoney } from "@/lib/api";
 import { SelectionGroups } from "@/components/client/SelectionGroups";
@@ -9,6 +9,8 @@ import { pickProject, ACTIVE_PROJECT_EVENT } from "@/lib/stages";
 export const CART_EVENT = "reypro:cart";
 
 let lastCart: any = null; // survives page changes so the badge never blinks back to 0
+let lastCartPid: number | null = null;
+let lastCartAt = 0;
 
 export function CartButton() {
   const [pid, setPid] = useState<number | null>(null);
@@ -16,6 +18,8 @@ export function CartButton() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
+  const pidRef = useRef<number | null>(null);
+  pidRef.current = pid;
 
   useEffect(() => {
     apiFetchCached("/api/client/projects/")
@@ -24,16 +28,25 @@ export function CartButton() {
     // follow the project the client is working in, so the bag never points at a different one
     const onProject = (e: Event) => {
       const id = (e as CustomEvent).detail?.id;
-      if (id) { lastCart = null; setCart(null); setPid(Number(id)); }
+      // only reset when the client really switched project (not when the same one is re-announced)
+      if (id && Number(id) !== pidRef.current) { lastCart = null; setCart(null); setPid(Number(id)); }
     };
     window.addEventListener(ACTIVE_PROJECT_EVENT, onProject);
     return () => window.removeEventListener(ACTIVE_PROJECT_EVENT, onProject);
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = true) => {
     if (!pid) return;
+    // The header remounts on every page change; reuse a cart fetched in the last 30 s instead of
+    // asking the server to rebuild it on each navigation.
+    if (!force && lastCart && lastCartPid === pid && Date.now() - lastCartAt < 30_000) {
+      setCart(lastCart);
+      return;
+    }
     try {
       lastCart = await apiFetch(`/api/client/projects/${pid}/cart/`);
+      lastCartPid = pid;
+      lastCartAt = Date.now();
       setCart(lastCart);
       setNotes([]);
     } catch (e: any) {
@@ -42,11 +55,14 @@ export function CartButton() {
   }, [pid]);
 
   useEffect(() => {
-    load();
+    load(false);
     const onCart = (e: Event) => {
       const next = (e as CustomEvent).detail?.cart;
-      if (next) setCart((lastCart = next)); // response already carries the cart
-      else load();
+      if (next) {
+        setCart((lastCart = next)); // response already carries the cart
+        lastCartPid = pid;
+        lastCartAt = Date.now();
+      } else load(true);
     };
     window.addEventListener(CART_EVENT, onCart);
     return () => window.removeEventListener(CART_EVENT, onCart);
@@ -95,7 +111,7 @@ export function CartButton() {
   const count = cart?.totals.count || 0;
   return (
     <>
-      <button type="button" aria-label={`Cart, ${count} items`} onClick={() => { setOpen(true); setNotes([]); load(); }}
+      <button type="button" aria-label={`Cart, ${count} items`} onClick={() => { setOpen(true); setNotes([]); load(true); }}
         className="relative rounded-full p-2 hover:bg-stone-100">
         <span key={count} className="inline-block animate-bounce-in">👜</span>
         {count > 0 && <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-[var(--rc-green)] px-1 text-[10px] font-bold text-white">{count}</span>}
