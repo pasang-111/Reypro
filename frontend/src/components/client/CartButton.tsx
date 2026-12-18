@@ -18,12 +18,17 @@ export function CartButton() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
+  const [noProject, setNoProject] = useState(false);
   const pidRef = useRef<number | null>(null);
   pidRef.current = pid;
 
   useEffect(() => {
     apiFetchCached("/api/client/projects/")
-      .then((d) => setPid((pickProject(d) as any)?.id ?? null))
+      .then((d) => {
+        const chosen = pickProject(d) as any;
+        setPid(chosen?.id ?? null);
+        setNoProject(!chosen);
+      })
       .catch(() => {});
     // follow the project the client is working in, so the bag never points at a different one
     const onProject = (e: Event) => {
@@ -78,9 +83,13 @@ export function CartButton() {
     }));
     setCart({ ...cart, phases, totals: { ...cart.totals, count: phases.reduce((n: number, p: any) => n + p.lines.length, 0) } });
     try {
-      setCart(await apiFetch(`/api/client/projects/${pid}/cart/${id}/`,
-        quantity ? { method: "PATCH", body: JSON.stringify({ quantity }) } : { method: "DELETE" }));
-      window.dispatchEvent(new Event(CART_EVENT));
+      const res: any = await apiFetch(`/api/client/projects/${pid}/cart/${id}/`,
+        quantity ? { method: "PATCH", body: JSON.stringify({ quantity }) } : { method: "DELETE" });
+      setCart((lastCart = res));
+      lastCartPid = pid;
+      lastCartAt = Date.now();
+      // hand the fresh cart to everyone listening (pickers refresh their lines, no second request here)
+      window.dispatchEvent(new CustomEvent(CART_EVENT, { detail: { cart: res, source: "bag" } }));
     } catch (e: any) {
       setCart(before);
       setNotes([e.message]);
@@ -124,8 +133,15 @@ export function CartButton() {
               Your bag <button type="button" aria-label="Close" onClick={() => setOpen(false)}>✕</button>
             </div>
             <div className="flex-1 overflow-y-auto p-4">
-              {!count && notes.length > 0 && <p role="alert" className="mb-2 text-sm text-rose-700">{notes[0]}</p>}
-              {!count && <p className="text-sm text-stone-500">Your bag is waiting for something lovely. <Link className="underline" href="/client/selections">Choose products</Link></p>}
+              {!count && notes.length > 0 && !cart && <p role="alert" className="mb-2 text-sm text-rose-700">{notes[0]}</p>}
+              {!cart && !notes.length && !noProject && (
+                <div aria-busy="true" role="status" className="space-y-3">
+                  {[0, 1, 2].map((i) => <div key={i} className="h-16 animate-pulse rounded-xl bg-stone-100" />)}
+                  <p className="text-xs text-stone-500">Loading your bag…</p>
+                </div>
+              )}
+              {noProject && <p className="text-sm text-stone-500">No project is linked to your account yet.</p>}
+              {cart && !count && <p className="text-sm text-stone-500">Your bag is waiting for something lovely. <Link className="underline" href="/client/selections">Choose products</Link></p>}
               {cart?.phases.map((p: any) => (
                 <section key={p.phase} className="mb-4">
                   <h3 className="text-sm font-bold">{p.label}</h3>
