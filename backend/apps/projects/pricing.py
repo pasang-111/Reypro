@@ -17,8 +17,43 @@ from typing import Any
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
 
+# ---------------------------------------------------------------------------
+# Per-recalculation memo.
+# resolve_selection() is called once per line inside loops (re-pricing a colour, recomputing lump
+# sums). Each call used to re-read the active contract, the GST setting and the same availability
+# rows, so 50 lines meant hundreds of queries. Inside `with pricing_memo():` those lookups are
+# answered from memory after the first read. Outside the block nothing is cached, so request
+# handlers that read prices always see fresh data.
+# ---------------------------------------------------------------------------
+import contextvars
+from contextlib import contextmanager
+
+_MEMO: contextvars.ContextVar = contextvars.ContextVar("pricing_memo", default=None)
+
+
+@contextmanager
+def pricing_memo():
+    token = _MEMO.set({})
+    try:
+        yield
+    finally:
+        _MEMO.reset(token)
+
+
+def _memoised(key, fn):
+    memo = _MEMO.get()
+    if memo is None:
+        return fn()
+    if key not in memo:
+        memo[key] = fn()
+    return memo[key]
+
 
 def gst_rate(project=None) -> Decimal | None:
+    return _memoised(("gst", getattr(project, "pk", None)), lambda: _gst_rate_uncached(project))
+
+
+def _gst_rate_uncached(project=None) -> Decimal | None:
     """Resolve GST rate: active contract override (if set) → company SystemSetting.
 
     Pass the project whenever available so per-project GST applies on invoices and selections.
@@ -43,6 +78,10 @@ def currency_code() -> str | None:
 
 
 def active_contract(project):
+    return _memoised(("contract", getattr(project, "pk", None)), lambda: _active_contract_uncached(project))
+
+
+def _active_contract_uncached(project):
     from apps.projects.models import ProjectContract
     return (
         ProjectContract.objects.filter(project=project, status="active")
@@ -101,6 +140,13 @@ def _unavailable(contract, message, source="none", rule_id=None, **extra):
 
 
 def _lookup_target(contract, pkg, rate, ttype: str, tid: int):
+    return _memoised(
+        ("target", contract.pk, getattr(pkg, "pk", None), ttype, tid),
+        lambda: _lookup_target_uncached(contract, pkg, rate, ttype, tid),
+    )
+
+
+def _lookup_target_uncached(contract, pkg, rate, ttype: str, tid: int):
     """Resolve ONE target (variant/product/colour). Exception beats matrix row.
 
     Returns a state dict or None when neither an exception nor a matrix row exists.
@@ -708,6 +754,11 @@ def confirmed_colour_for_product(project, product):
 
 
 def reprice_items_for_colour(project, finish) -> list[dict]:
+    with pricing_memo():
+        return _reprice_items_for_colour_impl(project, finish)
+
+
+def _reprice_items_for_colour_impl(project, finish) -> list[dict]:
     """After a colour is confirmed for a group, re-resolve every catalogue line in that
     group's categories so each product's inclusion/price follows the matrix for that colour.
     Lines whose model is not offered in the chosen colour are flagged 'unavailable'
@@ -796,6 +847,11 @@ def _apply_linked_groups(project, finish) -> list[str]:
 
 
 def _recompute_shared_lump_sums(project) -> None:
+    with pricing_memo():
+        return _recompute_lump_sums_impl(project)
+
+
+def _recompute_lump_sums_impl(project) -> None:
     """One lump sum per (linked-group cluster, finish). The lowest group id pays; the other
     groups sharing that finish are charged $0 (no duplicate colour charges)."""
     from apps.projects.models import ProjectColourSelection
