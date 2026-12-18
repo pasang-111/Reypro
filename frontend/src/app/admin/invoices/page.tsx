@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { OfficeShell } from "@/components/office/OfficeShell";
 import { apiFetch, formatMoney } from "@/lib/api";
@@ -47,8 +47,10 @@ export default function InvoicesPage() {
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState("");
 
+  // true after the first successful/failed load: later reloads refresh in place, no skeleton flash
+  const loadedOnce = useRef(false);
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
     try {
       const params = new URLSearchParams();
       if (filter === "overdue") params.set("overdue", "1");
@@ -65,6 +67,7 @@ export default function InvoicesPage() {
     } catch (e: any) {
       setError(e?.message || String(e));
     } finally {
+      loadedOnce.current = true;
       setLoading(false);
     }
   }, [filter, q]);
