@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { apiFetch, cn } from "@/lib/api";
 import {
   PHASE_LABELS,
@@ -54,16 +54,19 @@ export function CategoryAdmin() {
     window.setTimeout(() => setToast(null), 3000);
   }
 
+  // true after the first successful/failed load: later reloads refresh in place, no skeleton flash
+  const loadedOnce = useRef(false);
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
     try {
       const data = await apiFetch<SelectionCategory[] | { results: SelectionCategory[] }>(
         "/api/supervisor/selection-categories/?include_inactive=1"
       );
       setItems(Array.isArray(data) ? data : data.results || []);
     } catch {
-      setItems([]);
+      if (!loadedOnce.current) setItems([]);
     } finally {
+      loadedOnce.current = true;
       setLoading(false);
     }
   }, []);
