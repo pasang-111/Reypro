@@ -237,7 +237,12 @@ export function SelectionPicker({
   const readOnly = locked && !staffMode && !changeRequested;
 
   /* ── load ─────────────────────────────────── */
-  const load = useCallback(async () => {
+  // The catalogue (hundreds of priced products) does not change when the cart does, so a cart
+  // change only re-reads the selections. Re-downloading the whole catalogue after every click is
+  // what made the grid reload and flicker.
+  const productsRef = useRef<CatalogProduct[]>([]);
+  const load = useCallback(async (selectionsOnly: boolean | Event = false) => {
+    const onlySelections = selectionsOnly === true && productsRef.current.length > 0;
     try {
       // Only products ASSIGNED to this project are offered.
       const catPath = staffMode
@@ -246,10 +251,16 @@ export function SelectionPicker({
       const selPath = staffMode
         ? `/api/supervisor/projects/${projectId}/selections/?phase=${phase}`
         : `/api/client/projects/${projectId}/selections/?phase=${phase}`;
-      const [prods, sels] = await Promise.all([apiFetch<any>(catPath), apiFetch<any>(selPath)]);
-      const productList = unwrap<CatalogProduct>(prods);
+      const [prods, sels] = await Promise.all([
+        onlySelections ? Promise.resolve(null) : apiFetch<any>(catPath),
+        apiFetch<any>(selPath),
+      ]);
+      const productList = prods ? unwrap<CatalogProduct>(prods) : productsRef.current;
       const selList = unwrap<SelectionItem>(sels);
-      setProducts(productList);
+      if (prods) {
+        productsRef.current = productList;
+        setProducts(productList);
+      }
 
       const byId = new Map(productList.map((p) => [p.id, p]));
       const next: Record<string, PickerLine> = {};
@@ -431,8 +442,11 @@ export function SelectionPicker({
   // reload after any cart change, including ones made in the header drawer
   useEffect(() => {
     if (staffMode) return;
-    window.addEventListener(CART_EVENT, load);
-    return () => window.removeEventListener(CART_EVENT, load);
+    const onCart = () => {
+      load(true);
+    };
+    window.addEventListener(CART_EVENT, onCart);
+    return () => window.removeEventListener(CART_EVENT, onCart);
   }, [load, staffMode]);
 
   function toggle(p: CatalogProduct, colour: string) {
