@@ -18,6 +18,8 @@ Approve logic (per line, decided server-side from the contract package):
 """
 from __future__ import annotations
 
+from apps.projects.pricing import with_pricing_memo
+
 from decimal import Decimal
 
 from django.db import transaction
@@ -118,6 +120,7 @@ def _colour_todo(project, items):
     return todo
 
 
+@with_pricing_memo
 def build_cart(project, request) -> dict:
     from apps.projects.pricing import active_contract, project_package, variation_breakdown
     from apps.projects.workflow import phase_access_for_project
