@@ -2105,6 +2105,15 @@ class CatalogProductViewSet(viewsets.ModelViewSet):
                 qs = _products_for_project(qs, proj)
         return qs
 
+    @staticmethod
+    def _matrix_snapshot(product):
+        """The only product fields the colour/price-matrix sync depends on."""
+        return (
+            tuple(str(c) for c in (product.colour_options or [])),
+            bool(product.is_upgrade),
+            str(product.unit_price),
+        )
+
     def perform_create(self, serializer):
         from apps.projects.phase_utils import storage_phase
 
@@ -2116,9 +2125,14 @@ class CatalogProductViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         from apps.projects.phase_utils import storage_phase
 
+        # save() edits the same instance in place, so take the "before" picture first.
+        before = self._matrix_snapshot(serializer.instance)
         phase = serializer.validated_data.get("phase")
         product = serializer.save(phase=storage_phase(phase)) if phase else serializer.save()
-        self._sync_colours(product)
+        # Re-building the price matrix is the slowest part of a save. Skip it when nothing that
+        # feeds it changed (renaming, toggling active, editing the description, reordering photos...).
+        if self._matrix_snapshot(product) != before:
+            self._sync_colours(product)
 
     def get_serializer_context(self):
         ctx = super().get_serializer_context()
