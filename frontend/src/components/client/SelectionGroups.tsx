@@ -20,7 +20,7 @@ export function SelectionGroups({ lines, actions }: { lines: any[]; actions?: (l
               <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-stone-100">
                 {l.display_image_url && (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={mediaUrl(l.display_image_url)} alt="" className="h-full w-full object-cover" />
+                  <img loading="lazy" decoding="async" src={mediaUrl(l.display_image_url, 160)} alt="" className="h-full w-full object-cover" />
                 )}
               </div>
               <div className="min-w-0 flex-1">
