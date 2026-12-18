@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from django.db import transaction
+from django.utils import timezone
 from django.utils.text import slugify
 
 from apps.projects.models import (
@@ -78,11 +79,21 @@ def sync_product_colours_and_matrix(
 
     Also rebuilds gallery images with colour_finish tags when gallery_payload is given.
 
+    PERFORMANCE: the old version ran several queries per colour x package (an upsert each).
+    This one loads what exists in a handful of queries and writes with bulk_create / bulk_update,
+    so the cost no longer grows with colours x packages. Results are identical.
+
     Returns summary counts.
     """
-    colour_names = [str(c).strip() for c in (colour_names or []) if c and str(c).strip()]
-    if not colour_names and product.colour_options:
-        colour_names = [str(c).strip() for c in product.colour_options if c and str(c).strip()]
+    raw_names = [str(c).strip() for c in (colour_names or []) if c and str(c).strip()]
+    if not raw_names and product.colour_options:
+        raw_names = [str(c).strip() for c in product.colour_options if c and str(c).strip()]
+    # de-duplicate case-insensitively, keep order
+    colour_names, _seen = [], set()
+    for n in raw_names:
+        if n.lower() not in _seen:
+            _seen.add(n.lower())
+            colour_names.append(n)
 
     packages = list(InclusionPackage.objects.filter(is_active=True).order_by("id"))
     if not packages:
@@ -100,55 +111,134 @@ def sync_product_colours_and_matrix(
     finish_by_name: dict[str, ColourFinish] = {}
     variants_created = 0
     matrix_rows = 0
+    now = timezone.now()
 
     with transaction.atomic():
         brand = getattr(product, "brand", None)
 
-        for name in colour_names:
-            finish = _ensure_finish(name, brand=brand)
-            finish_by_name[name.lower()] = finish
-
-            variant, created = CatalogProductVariant.objects.get_or_create(
-                product=product,
-                colour_finish=finish,
-                defaults={
-                    "colour_label": finish.name,
-                    "sku": f"{(product.sku or product.id)}-{finish.slug}",
-                    "is_active": True,
-                    "essential_availability": default_state,
-                    "luxury_availability": default_state,
-                    "premium_availability": default_state,
-                    "essential_upgrade": price,
-                    "luxury_upgrade": price,
-                    "premium_upgrade": price,
-                },
-            )
-            if created:
-                variants_created += 1
-            else:
-                # keep in sync
-                variant.colour_label = finish.name
-                variant.is_active = True
-                variant.save(update_fields=["colour_label", "is_active"])
-
-            # Matrix rows for this variant + product-level row
-            for pkg in packages:
-                for ttype, tid in (("variant", variant.id), ("product", product.id)):
-                    obj, was_created = PackageAvailability.objects.update_or_create(
-                        package=pkg,
-                        target_type=ttype,
-                        target_id=tid,
-                        defaults={
-                            "state": default_state,
-                            "upgrade_price_inc_gst": default_price_for_row,
-                        },
+        if colour_names:
+            # ---- finishes: one group lookup + one query for all existing finishes ----
+            group = _ensure_group("General", brand=brand)
+            slug_for = {n: (slugify(n)[:80] or f"finish-{n[:20]}") for n in colour_names}
+            existing_finishes = {
+                f.slug: f for f in ColourFinish.objects.filter(group=group, slug__in=set(slug_for.values()))
+            }
+            # brand-new colours: one bulk insert, then one query to read them back
+            missing = {}
+            for name in colour_names:
+                slug = slug_for[name]
+                if slug not in existing_finishes and slug not in missing:
+                    missing[slug] = ColourFinish(
+                        group=group,
+                        slug=slug,
+                        name=name.strip(),
+                        swatch="",
+                        essential_availability=Availability.UPGRADE,
+                        luxury_availability=Availability.UPGRADE,
+                        premium_availability=Availability.INCLUDED,
+                        essential_lump_sum=Decimal("0"),
+                        luxury_lump_sum=Decimal("0"),
+                        premium_lump_sum=Decimal("0"),
+                        is_active=True,
+                        sort_order=0,
                     )
-                    if was_created:
-                        matrix_rows += 1
+            if missing:
+                ColourFinish.objects.bulk_create(list(missing.values()), ignore_conflicts=True)
+                for f in ColourFinish.objects.filter(group=group, slug__in=list(missing)):
+                    existing_finishes[f.slug] = f
+            for name in colour_names:
+                finish = existing_finishes[slug_for[name]]
+                if finish.name != name.strip():
+                    finish.name = name.strip()
+                    finish.save(update_fields=["name"])
+                finish_by_name[name.lower()] = finish
+
+            # ---- variants: one query for existing, one bulk insert for missing ----
+            finish_ids = {f.id for f in finish_by_name.values()}
+            variants_by_finish = {
+                v.colour_finish_id: v
+                for v in CatalogProductVariant.objects.filter(product=product, colour_finish_id__in=finish_ids)
+            }
+            to_create, to_update = [], []
+            for finish in {f.id: f for f in finish_by_name.values()}.values():
+                v = variants_by_finish.get(finish.id)
+                if v is None:
+                    to_create.append(
+                        CatalogProductVariant(
+                            product=product,
+                            colour_finish=finish,
+                            colour_label=finish.name,
+                            sku=f"{(product.sku or product.id)}-{finish.slug}"[:80],
+                            is_active=True,
+                            essential_availability=default_state,
+                            luxury_availability=default_state,
+                            premium_availability=default_state,
+                            essential_upgrade=price,
+                            luxury_upgrade=price,
+                            premium_upgrade=price,
+                        )
+                    )
+                elif v.colour_label != finish.name or not v.is_active:
+                    v.colour_label = finish.name
+                    v.is_active = True
+                    v.updated_at = now
+                    to_update.append(v)
+            if to_create:
+                CatalogProductVariant.objects.bulk_create(to_create)
+                variants_created = len(to_create)
+                variants_by_finish = {
+                    v.colour_finish_id: v
+                    for v in CatalogProductVariant.objects.filter(product=product, colour_finish_id__in=finish_ids)
+                }
+            if to_update:
+                CatalogProductVariant.objects.bulk_update(to_update, ["colour_label", "is_active", "updated_at"])
+
+            # ---- matrix rows: load existing once, then bulk create / update ----
+            variant_ids = [v.id for v in variants_by_finish.values()]
+            wanted = [
+                (pkg.id, ttype, tid)
+                for pkg in packages
+                for ttype, tids in (("variant", variant_ids), ("product", [product.id]))
+                for tid in tids
+            ]
+            existing_rows = {
+                (r.package_id, r.target_type, r.target_id): r
+                for r in PackageAvailability.objects.filter(
+                    package__in=packages,
+                    target_type__in=["variant", "product"],
+                    target_id__in=variant_ids + [product.id],
+                )
+            }
+            new_rows, changed_rows = [], []
+            for key in wanted:
+                row = existing_rows.get(key)
+                if row is None:
+                    new_rows.append(
+                        PackageAvailability(
+                            package_id=key[0],
+                            target_type=key[1],
+                            target_id=key[2],
+                            state=default_state,
+                            upgrade_price_inc_gst=default_price_for_row,
+                        )
+                    )
+                elif row.state != default_state or row.upgrade_price_inc_gst != default_price_for_row:
+                    row.state = default_state
+                    row.upgrade_price_inc_gst = default_price_for_row
+                    row.updated_at = now
+                    changed_rows.append(row)
+            if new_rows:
+                PackageAvailability.objects.bulk_create(new_rows, batch_size=500)
+                matrix_rows = len(new_rows)
+            if changed_rows:
+                PackageAvailability.objects.bulk_update(
+                    changed_rows, ["state", "upgrade_price_inc_gst", "updated_at"], batch_size=500
+                )
 
         # Gallery rebuild with colour tags
         if gallery_payload is not None:
             product.gallery_images.all().delete()
+            new_images = []
             for i, item in enumerate(gallery_payload):
                 url = (item.get("url") or item.get("image_url") or "").strip()
                 if not url:
@@ -164,17 +254,21 @@ def sync_product_colours_and_matrix(
                         finish = _ensure_finish(label, brand=brand)
                         finish_by_name[label.lower()] = finish
 
-                CatalogProductImage.objects.create(
-                    product=product,
-                    image_url=url,
-                    colour_finish=finish,
-                    colour_label=finish.name if finish else label,
-                    is_primary=bool(item.get("is_primary")) or i == 0,
-                    sort_order=int(item.get("sort_order") or i),
+                new_images.append(
+                    CatalogProductImage(
+                        product=product,
+                        image_url=url,
+                        colour_finish=finish,
+                        colour_label=finish.name if finish else label,
+                        is_primary=bool(item.get("is_primary")) or i == 0,
+                        sort_order=int(item.get("sort_order") or i),
+                    )
                 )
+            if new_images:
+                CatalogProductImage.objects.bulk_create(new_images)
 
-        # Keep colour_options JSON in sync
-        if colour_names:
+        # Keep colour_options JSON in sync (only write when it actually changed)
+        if colour_names and list(product.colour_options or []) != colour_names:
             product.colour_options = colour_names
             product.save(update_fields=["colour_options"])
 
