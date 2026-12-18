@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
 import { apiFetch, formatMoney, cn } from "@/lib/api";
 import type { ProjectSummary } from "@/lib/types";
@@ -62,8 +62,10 @@ export default function AdminProjectsPage() {
     window.setTimeout(() => setToast(null), 2500);
   };
 
+  // true after the first successful/failed load: later reloads refresh in place, no skeleton flash
+  const loadedOnce = useRef(false);
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
     try {
       const [pData, bData, cData] = await Promise.all([
         apiFetch<ProjectSummary[] | { results: ProjectSummary[] }>("/api/supervisor/projects/").catch(
@@ -78,8 +80,9 @@ export default function AdminProjectsPage() {
       setBrands(Array.isArray(bData) ? bData : (bData as any).results || []);
       setClients(Array.isArray(cData) ? cData : (cData as any).results || []);
     } catch {
-      setProjects([]);
+      if (!loadedOnce.current) setProjects([]);
     } finally {
+      loadedOnce.current = true;
       setLoading(false);
     }
   }, []);
