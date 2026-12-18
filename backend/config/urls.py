@@ -24,8 +24,11 @@ urlpatterns = [
 # images 404'd in production on Render. re_path + serve works in both modes.
 # Media lives on the Render persistent disk mounted at /app/media.
 if settings.DEBUG or os.getenv("SERVE_MEDIA", "1") == "1":
+    from .thumbs import thumbnail
+
     _media_prefix = (settings.MEDIA_URL or "/media/").lstrip("/")
     urlpatterns += [
+        re_path(r"^thumb/(?P<width>\d+)/(?P<path>.+)$", thumbnail),
         re_path(
             r"^%s(?P<path>.*)$" % _media_prefix,
             serve,
