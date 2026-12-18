@@ -256,9 +256,12 @@ SIMPLE_JWT = {
 }
 
 # Email — console backend for local; set SMTP in production
+# Use SMTP automatically when credentials are present; otherwise print to the console (local dev).
+_smtp_ready = bool(os.getenv("EMAIL_HOST") and os.getenv("EMAIL_HOST_USER") and os.getenv("EMAIL_HOST_PASSWORD"))
 EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND",
-    "django.core.mail.backends.console.EmailBackend"
+    "django.core.mail.backends.smtp.EmailBackend" if _smtp_ready
+    else "django.core.mail.backends.console.EmailBackend",
 )
 EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "10"))
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
