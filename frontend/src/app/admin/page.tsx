@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, formatMoney, unwrap } from "@/lib/api";
+import { swrFetch, formatMoney, unwrap } from "@/lib/api";
 import type { OfficeKPI } from "@/lib/reycorp-types";
 
 type ProjectRow = {
@@ -87,40 +87,57 @@ export default function OfficeDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [kpiRes, projRes] = await Promise.all([
-        apiFetch<Partial<OfficeKPI> & Record<string, number>>("/api/supervisor/projects/kpis/").catch(
-          () => ({} as Partial<OfficeKPI> & Record<string, number>)
-        ),
-        apiFetch<ProjectRow[] | { results: ProjectRow[] }>("/api/supervisor/projects/?ordering=-updated_at&limit=8").catch(
-          () => []
-        ),
-      ]);
+  // Count of the two requests that have produced data at least once (cached OR fresh).
+  const ready = useRef(0);
 
-      setKpi({
-        active_projects: Number(kpiRes.active_projects ?? kpiRes.total_projects ?? 0),
-        selections_in_progress: Number(kpiRes.selections_in_progress ?? 0),
-        outstanding_colour_selections: Number(kpiRes.outstanding_colour_selections ?? 0),
-        waiting_for_approval: Number(kpiRes.waiting_for_approval ?? kpiRes.pending_approvals ?? 0),
-        awaiting_signature: Number(kpiRes.awaiting_signature ?? 0),
-        overdue_selections: Number(kpiRes.overdue_selections ?? kpiRes.stalled_selections ?? 0),
-        unpaid_invoices: Number(kpiRes.unpaid_invoices ?? 0),
-        outstanding_payments: Number(kpiRes.outstanding_payments ?? 0),
-        approved_selections: Number(kpiRes.approved_selections ?? 0),
-        pending_purchase_orders: Number(kpiRes.pending_purchase_orders ?? 0),
-      });
-
-      const list = unwrap<ProjectRow>(projRes).slice(0, 8);
-      setRecent(list);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load dashboard");
-    } finally {
-      setLoading(false);
-    }
+  const applyKpi = useCallback((kpiRes: Partial<OfficeKPI> & Record<string, number>) => {
+    setKpi({
+      active_projects: Number(kpiRes.active_projects ?? kpiRes.total_projects ?? 0),
+      selections_in_progress: Number(kpiRes.selections_in_progress ?? 0),
+      outstanding_colour_selections: Number(kpiRes.outstanding_colour_selections ?? 0),
+      waiting_for_approval: Number(kpiRes.waiting_for_approval ?? kpiRes.pending_approvals ?? 0),
+      awaiting_signature: Number(kpiRes.awaiting_signature ?? 0),
+      overdue_selections: Number(kpiRes.overdue_selections ?? kpiRes.stalled_selections ?? 0),
+      unpaid_invoices: Number(kpiRes.unpaid_invoices ?? 0),
+      outstanding_payments: Number(kpiRes.outstanding_payments ?? 0),
+      approved_selections: Number(kpiRes.approved_selections ?? 0),
+      pending_purchase_orders: Number(kpiRes.pending_purchase_orders ?? 0),
+    });
   }, []);
+
+  const load = useCallback(async () => {
+    setError(null);
+    const first = { kpi: true, proj: true };
+    const markReady = (k: "kpi" | "proj") => {
+      if (!first[k]) return;
+      first[k] = false;
+      ready.current += 1;
+      if (ready.current >= 2) setLoading(false);
+    };
+    // swrFetch paints the remembered response instantly (skeleton only on the very first visit)
+    // and then swaps in fresh data in the background.
+    const results = await Promise.allSettled([
+      swrFetch<Partial<OfficeKPI> & Record<string, number>>(
+        "/api/supervisor/projects/kpis/",
+        (d) => {
+          applyKpi(d || {});
+          markReady("kpi");
+        }
+      ),
+      swrFetch<ProjectRow[] | { results: ProjectRow[] }>(
+        "/api/supervisor/projects/?ordering=-updated_at&limit=8",
+        (d) => {
+          setRecent(unwrap<ProjectRow>(d).slice(0, 8));
+          markReady("proj");
+        }
+      ),
+    ]);
+    setLoading(false);
+    if (results.every((r) => r.status === "rejected")) {
+      const reason = (results[0] as PromiseRejectedResult).reason;
+      setError(reason instanceof Error ? reason.message : "Failed to load dashboard");
+    }
+  }, [applyKpi]);
 
   useEffect(() => {
     load();
