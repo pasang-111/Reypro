@@ -353,8 +353,12 @@ export function ProductCatalogAdmin() {
     window.setTimeout(() => setToast(null), 3200);
   }
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // Skeleton only for the very first load. Every later reload (after save/delete/toggle) refreshes
+  // the grid in place, so the page never "blinks" back to grey placeholders.
+  const loadedOnce = useRef(false);
+
+  const load = useCallback(async (_silent?: unknown) => {
+    if (!loadedOnce.current) setLoading(true);
     try {
       const [prodRes, catRes] = await Promise.all([
         apiFetch<CatalogProduct[] | { results: CatalogProduct[] }>(
@@ -366,9 +370,12 @@ export function ProductCatalogAdmin() {
       ]);
       setItems(Array.isArray(prodRes) ? prodRes : prodRes.results || []);
       setCategories(Array.isArray(catRes) ? catRes : catRes.results || []);
+      loadedOnce.current = true;
     } catch {
-      setItems([]);
-      setCategories([]);
+      if (!loadedOnce.current) {
+        setItems([]);
+        setCategories([]);
+      }
     } finally {
       setLoading(false);
     }
@@ -553,21 +560,31 @@ export function ProductCatalogAdmin() {
         }),
       };
 
+      let saved: CatalogProduct | null = null;
       if (editing) {
-        await apiFetch(`/api/supervisor/catalog-products/${editing.id}/`, {
+        saved = await apiFetch<CatalogProduct>(`/api/supervisor/catalog-products/${editing.id}/`, {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
         notify("Product updated");
       } else {
-        await apiFetch("/api/supervisor/catalog-products/", {
+        saved = await apiFetch<CatalogProduct>("/api/supervisor/catalog-products/", {
           method: "POST",
           body: JSON.stringify(payload),
         });
         notify("Product created");
       }
+      // The API returns the saved product: show it immediately, close the dialog, and let the
+      // full list reconcile quietly in the background (no waiting, no skeletons).
+      if (saved && typeof saved === "object" && (saved as CatalogProduct).id != null) {
+        const row = saved as CatalogProduct;
+        setItems((prev) =>
+          prev.some((x) => x.id === row.id) ? prev.map((x) => (x.id === row.id ? row : x)) : [row, ...prev]
+        );
+      }
       setOpen(false);
-      await load();
+      setSaving(false);
+      void load(true);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -582,20 +599,25 @@ export function ProductCatalogAdmin() {
       });
       notify("Product deleted");
       setConfirmId(null);
-      await load();
+      setItems((prev) => prev.filter((x) => x.id !== id));
+      void load(true);
     } catch (e) {
       notify(errorText(e), "err");
     }
   }
 
   async function toggleActive(p: CatalogProduct) {
+    const nextActive = !(p.is_active !== false);
+    // optimistic: flip it on screen now, roll back if the server refuses
+    setItems((prev) => prev.map((x) => (x.id === p.id ? { ...x, is_active: nextActive } : x)));
     try {
       await apiFetch(`/api/supervisor/catalog-products/${p.id}/`, {
         method: "PATCH",
-        body: JSON.stringify({ is_active: !(p.is_active !== false) }),
+        body: JSON.stringify({ is_active: nextActive }),
       });
-      await load();
+      void load(true);
     } catch (e) {
+      setItems((prev) => prev.map((x) => (x.id === p.id ? { ...x, is_active: !nextActive } : x)));
       notify(errorText(e), "err");
     }
   }
