@@ -87,7 +87,7 @@ export function imagesForFinish(
   const urls: string[] = [];
   const push = (u?: string | null) => {
     if (!u) return;
-    const m = mediaUrl(u);
+    const m = mediaUrl(u, 800);
     if (m && !urls.includes(m)) urls.push(m);
   };
 
@@ -221,7 +221,7 @@ export function ProductCard({
       >
         {heroUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img
+          <img loading="lazy" decoding="async"
             src={heroUrl}
             alt={`${product.name}${active ? ` – ${active.name}` : ""}`}
             className="h-full w-full object-cover transition duration-300"
@@ -321,7 +321,7 @@ export function ProductCard({
               )}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={url} alt="" className="h-full w-full object-cover" />
+              <img loading="lazy" decoding="async" src={url} alt="" className="h-full w-full object-cover" />
             </button>
           ))}
         </div>
@@ -410,7 +410,7 @@ export function ProductCard({
                     <div className="relative aspect-[5/3] w-full bg-stone-100">
                       {preview ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={preview} alt={f.name} className="h-full w-full object-cover" />
+                        <img loading="lazy" decoding="async" src={preview} alt={f.name} className="h-full w-full object-cover" />
                       ) : f.swatch ? (
                         <div className="h-full w-full" style={{ background: f.swatch }} />
                       ) : (
