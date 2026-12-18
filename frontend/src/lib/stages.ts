@@ -435,6 +435,14 @@ export function getActiveProjectId(): number | null {
   }
 }
 
+export function clearActiveProjectId() {
+  try {
+    if (typeof window !== "undefined") window.localStorage.removeItem(ACTIVE_PROJECT_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export function setActiveProjectId(id: number | string | null | undefined) {
   if (typeof window === "undefined" || !id) return;
   const next = Number(id);
