@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { apiFetch, formatMoney } from "@/lib/api";
+import { apiFetch, apiFetchCached, formatMoney, peekCache, storeCache } from "@/lib/api";
 import { Button } from "@/components/ui/primitives";
-import { pickProject } from "@/lib/stages";
+import { getActiveProjectId, pickProject } from "@/lib/stages";
 
 type InvoiceLine = {
   description: string;
@@ -38,18 +38,56 @@ type PaymentSummary = {
   invoices?: Invoice[];
 };
 
+function applySummary(
+  data: PaymentSummary | null | undefined,
+  colourUp: number,
+  modelUp: number,
+  varTotal: number
+): PaymentSummary {
+  return {
+    ...(data || { invoices: [] }),
+    approved_colour_upgrades: data?.approved_colour_upgrades ?? colourUp,
+    approved_model_upgrades: data?.approved_model_upgrades ?? modelUp,
+    total_approved: data?.total_approved ?? varTotal,
+    outstanding: data?.outstanding ?? varTotal,
+  };
+}
+
 export default function ClientPaymentsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [summary, setSummary] = useState<PaymentSummary | null>(null);
+  const [summary, setSummary] = useState<PaymentSummary | null>(() => {
+    if (typeof window === "undefined") return null;
+    const pinned = getActiveProjectId();
+    if (!pinned) return null;
+    return peekCache<PaymentSummary>(`/api/client/projects/${pinned}/payments/`) ?? null;
+  });
   const [clientName, setClientName] = useState("");
   const [packageTier, setPackageTier] = useState<"essential" | "luxury" | "premium">("luxury");
 
   const load = useCallback(async () => {
-    setLoading(true);
     setError("");
+    // Keep previous summary visible (no full-page skeleton on revisit)
+    setLoading((prev) => (summary ? false : true) || prev);
+    if (!summary) setLoading(true);
     try {
-      const projects = await apiFetch<any>("/api/client/projects/");
+      const pinned = getActiveProjectId();
+
+      // Fire projects list + (if pinned) payment endpoints in parallel — no waterfall
+      const projectsP = apiFetchCached<any>("/api/client/projects/", { ttlMs: 60_000 });
+      const variationP = pinned
+        ? apiFetch<any>(`/api/client/projects/${pinned}/variation-summary/`).catch(() => null)
+        : Promise.resolve(null);
+      const paymentsP = pinned
+        ? apiFetch<PaymentSummary>(`/api/client/projects/${pinned}/payments/`).catch(() => null)
+        : Promise.resolve(null);
+
+      const [projects, variationEarly, paymentsEarly] = await Promise.all([
+        projectsP,
+        variationP,
+        paymentsP,
+      ]);
+
       const project = pickProject(projects);
       if (!project) {
         setSummary({ invoices: [] });
@@ -58,62 +96,66 @@ export default function ClientPaymentsPage() {
       if (project.client_name) setClientName(project.client_name);
       if (project.package_tier) setPackageTier(project.package_tier);
 
-      // Variation breakdown (colour + model) — always available from selections
-      let colourUp = 0;
-      let modelUp = 0;
-      let varTotal = 0;
-      try {
-        const v = await apiFetch<any>(`/api/client/projects/${project.id}/variation-summary/`);
-        colourUp = Number(v?.colour_upgrades_total ?? v?.colour_total ?? 0) || 0;
-        modelUp = Number(v?.model_upgrades_total ?? v?.model_total ?? 0) || 0;
-        varTotal = Number(v?.total_incl_gst ?? v?.total ?? colourUp + modelUp) || 0;
-      } catch { /* no selections yet */ }
+      const pid = project.id as number;
+      // If pinned id was wrong/stale, fetch the real project's endpoints now
+      const needRefetch = !pinned || pinned !== pid;
+      const [variation, payments] = needRefetch
+        ? await Promise.all([
+            apiFetch<any>(`/api/client/projects/${pid}/variation-summary/`).catch(() => null),
+            apiFetch<PaymentSummary>(`/api/client/projects/${pid}/payments/`).catch(() => null),
+          ])
+        : [variationEarly, paymentsEarly];
 
+      const colourUp = Number(variation?.colour_upgrades_total ?? variation?.colour_total ?? 0) || 0;
+      const modelUp = Number(variation?.model_upgrades_total ?? variation?.model_total ?? 0) || 0;
+      const varTotal =
+        Number(variation?.total_incl_gst ?? variation?.total ?? colourUp + modelUp) || 0;
+
+      if (payments) {
+        const next = applySummary(payments, colourUp, modelUp, varTotal);
+        storeCache(`/api/client/projects/${pid}/payments/`, "client", next);
+        setSummary(next);
+        return;
+      }
+
+      // Fallback: invoices list
       try {
-        const data = await apiFetch<PaymentSummary>(`/api/client/projects/${project.id}/payments/`);
-        setSummary({
-          ...(data || { invoices: [] }),
-          approved_colour_upgrades: data?.approved_colour_upgrades ?? colourUp,
-          approved_model_upgrades: data?.approved_model_upgrades ?? modelUp,
-          total_approved: data?.total_approved ?? varTotal,
-          outstanding: data?.outstanding ?? varTotal,
-        });
+        const inv = await apiFetch<any>(`/api/client/projects/${pid}/invoices/`);
+        const list: Invoice[] = Array.isArray(inv) ? inv : inv?.results || [];
+        const total = list.reduce((s, i) => s + (Number(i.total_incl_gst) || 0), 0) || varTotal;
+        const paid = list.reduce((s, i) => s + (Number(i.amount_paid) || 0), 0);
+        const next: PaymentSummary = {
+          invoices: list,
+          total_approved: total,
+          paid,
+          outstanding: Math.max(0, total - paid),
+          approved_colour_upgrades: colourUp,
+          approved_model_upgrades: modelUp,
+        };
+        storeCache(`/api/client/projects/${pid}/payments/`, "client", next);
+        setSummary(next);
       } catch {
-        try {
-          const inv = await apiFetch<any>(`/api/client/projects/${project.id}/invoices/`);
-          const list: Invoice[] = Array.isArray(inv) ? inv : inv?.results || [];
-          const total = list.reduce((s, i) => s + (Number(i.total_incl_gst) || 0), 0) || varTotal;
-          const paid = list.reduce((s, i) => s + (Number(i.amount_paid) || 0), 0);
-          setSummary({
-            invoices: list,
-            total_approved: total,
-            paid,
-            outstanding: Math.max(0, total - paid),
-            approved_colour_upgrades: colourUp,
-            approved_model_upgrades: modelUp,
-          });
-        } catch {
-          setSummary({
-            invoices: [],
-            total_approved: varTotal,
-            paid: 0,
-            outstanding: varTotal,
-            approved_colour_upgrades: colourUp,
-            approved_model_upgrades: modelUp,
-          });
-        }
+        setSummary({
+          invoices: [],
+          total_approved: varTotal,
+          paid: 0,
+          outstanding: varTotal,
+          approved_colour_upgrades: colourUp,
+          approved_model_upgrades: modelUp,
+        });
       }
     } catch (e: any) {
       setError(e?.message || "Could not load payment information");
-      setSummary({ invoices: [] });
+      setSummary((s) => s ?? { invoices: [] });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [summary]);
 
   useEffect(() => {
     load();
-  }, [load]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const invoices = summary?.invoices || [];
 
@@ -130,7 +172,7 @@ export default function ClientPaymentsPage() {
         </div>
       )}
 
-      {loading ? (
+      {loading && !summary ? (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[1, 2, 3, 4].map((i) => (
             <div key={i} className="h-20 animate-pulse rounded-2xl bg-stone-100" />
