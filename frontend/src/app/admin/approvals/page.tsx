@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, formatMoney, cn } from "@/lib/api";
+import { apiFetch, formatMoney, cn, peekCache, storeCache } from "@/lib/api";
 import { Button, Modal, Select, Textarea } from "@/components/ui/primitives";
 import { PHASE_LABELS, normalizePhase } from "@/lib/stages";
 import { PhaseContextPanel } from "@/components/supervisor/PhaseContextPanel";
@@ -71,14 +71,26 @@ export default function ApprovalsPage() {
   const loadedOnce = useRef(false);
   const inFlight = useRef(false);
 
+  const APPROVALS_PATH = "/api/supervisor/approvals/?status=all";
+
   const load = useCallback(async (silent?: unknown) => {
     if (inFlight.current) return; // never stack requests if the server is slow
     inFlight.current = true;
+    // Paint cached queue immediately on first open
+    if (!loadedOnce.current) {
+      const cached = peekCache<Payload>(APPROVALS_PATH);
+      if (cached) {
+        setData(cached);
+        loadedOnce.current = true;
+        setLoading(false);
+      }
+    }
     if (!loadedOnce.current && silent !== true) setLoading(true);
     if (silent !== true) setError(null);
     try {
-      const res = await apiFetch<Payload>("/api/supervisor/approvals/?status=all");
+      const res = await apiFetch<Payload>(APPROVALS_PATH);
       setData(res);
+      storeCache(APPROVALS_PATH, "staff", res);
       setError(null);
       loadedOnce.current = true;
     } catch (e) {
@@ -96,10 +108,11 @@ export default function ApprovalsPage() {
   useEffect(() => {
     load();
     // Poll quietly, only while the tab is visible, and refresh as soon as the person comes back.
+    // 60s is enough for approvals; 30s was doubling traffic while the page felt slow.
     const tick = () => {
       if (!document.hidden) load(true);
     };
-    const t = setInterval(tick, 30_000);
+    const t = setInterval(tick, 60_000);
     document.addEventListener("visibilitychange", tick);
     return () => {
       clearInterval(t);
