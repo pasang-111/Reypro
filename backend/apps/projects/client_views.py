@@ -255,7 +255,11 @@ class ClientMyProjectsView(APIView):
 
 
 class ClientProjectDetailView(APIView):
-    """GET /api/client/projects/<pk>/ — client-safe project detail."""
+    """GET /api/client/projects/<pk>/ — client-safe project detail.
+
+    Pass ?light=1 for a faster payload (stages only, no selection images /
+    documents / variations). Use the full response on progress/detail screens.
+    """
 
     permission_classes = [IsAuthenticated]
 
@@ -264,11 +268,17 @@ class ClientProjectDetailView(APIView):
         project = _get_client_project(request.user, pk)
         if not project:
             return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
-        # Prefetch so selection_items are present on the client home "Your selections" block
-        project = (
+
+        light = str(request.query_params.get("light") or "").lower() in ("1", "true", "yes")
+
+        qs = (
             ReyproProject.objects.filter(pk=project.pk)
             .select_related("brand", "client", "site_supervisor")
-            .prefetch_related(
+        )
+        if light:
+            qs = qs.prefetch_related("approval_stages")
+        else:
+            qs = qs.prefetch_related(
                 "approval_stages",
                 "selection_items__selection_category",
                 "selection_items__subcategory",
@@ -278,10 +288,53 @@ class ClientProjectDetailView(APIView):
                 "stage_updates",
                 "variations",
             )
-            .first()
-        )
+        project = qs.first()
         data = ClientReyproProjectDetailSerializer(project, context={"request": request}).data
         return Response(data)
+
+
+class ClientHomeBootstrapView(APIView):
+    """GET /api/client/bootstrap/
+
+    One round-trip for the client landing page: active project (light detail),
+    project list, and selection count. Cuts the post-login waterfall.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from django.core.cache import cache
+
+        cache_key = "client:bootstrap:v1:u%s" % request.user.pk
+        hit = cache.get(cache_key)
+        if hit is not None:
+            return Response(hit)
+
+        qs = _client_projects_qs(request.user).order_by("-updated_at")
+        projects = list(qs[:20])
+        context = {"request": request}
+        project_list = ReyproProjectListSerializer(projects, many=True, context=context).data
+
+        primary = projects[0] if projects else None
+        detail = None
+        selection_count = 0
+        if primary is not None:
+            full = (
+                ReyproProject.objects.filter(pk=primary.pk)
+                .select_related("brand", "client", "site_supervisor")
+                .prefetch_related("approval_stages")
+                .first()
+            )
+            detail = ClientReyproProjectDetailSerializer(full, context=context).data
+            selection_count = full.selection_items.count() if full else 0
+
+        payload = {
+            "projects": project_list,
+            "project": detail,
+            "selection_count": selection_count,
+        }
+        cache.set(cache_key, payload, 20)
+        return Response(payload)
 
 
 class ClientStageDetailView(APIView):
