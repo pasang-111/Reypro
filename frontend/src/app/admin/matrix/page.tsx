@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiBlob, apiFetch, saveBlob } from "@/lib/api";
+import { apiBlob, apiFetch, saveBlob, peekCache, storeCache } from "@/lib/api";
 
 type State = "included" | "upgrade" | "unavailable";
 type Cell = { state: State; upgrade_price_inc_gst: number | null; row_id: number | null };
@@ -44,14 +44,27 @@ export default function PriceMatrixPage() {
   const [bulkPrice, setBulkPrice] = useState("");
   const [notice, setNotice] = useState("");
 
+  const MATRIX_PATH = "/api/office/matrix/";
+
+  const applyMatrix = (d: any) => {
+    setPackages(d.packages || []);
+    setProducts(d.products || []);
+    setVariants(d.variants || []);
+    setColours(d.colours || []);
+    setCoverage(d.coverage || null);
+  };
+
   const load = useCallback(async () => {
+    // Instant paint on revisit — matrix payload is large; avoid full blank screen
+    const cached = peekCache<any>(MATRIX_PATH);
+    if (cached) {
+      applyMatrix(cached);
+      setLoading(false);
+    }
     try {
-      const d = await apiFetch<any>("/api/office/matrix/");
-      setPackages(d.packages || []);
-      setProducts(d.products || []);
-      setVariants(d.variants || []);
-      setColours(d.colours || []);
-      setCoverage(d.coverage || null);
+      const d = await apiFetch<any>(MATRIX_PATH);
+      applyMatrix(d);
+      storeCache(MATRIX_PATH, "staff", d);
       setError("");
     } catch (e: any) {
       setError(e?.message || String(e));
