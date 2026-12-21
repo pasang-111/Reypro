@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { apiFetch, formatMoney, mediaUrl } from "@/lib/api";
-import { pickProject } from "@/lib/stages";
+import { apiFetch, apiFetchCached, formatMoney, mediaUrl } from "@/lib/api";
+import { getActiveProjectId, pickProject } from "@/lib/stages";
 
 export default function MyInclusionsPage() {
   const [data, setData] = useState<any>(null);
@@ -11,8 +11,20 @@ export default function MyInclusionsPage() {
 
   useEffect(() => {
     (async () => {
-      const p: any = pickProject(await apiFetch("/api/client/projects/"));
+      const pinned = getActiveProjectId();
+      const projectsP = apiFetchCached<any>("/api/client/projects/", { ttlMs: 60_000 });
+      const earlyP = pinned
+        ? apiFetch(`/api/client/projects/${pinned}/inclusions/`).catch(() => null)
+        : Promise.resolve(null);
+
+      const [projects, early] = await Promise.all([projectsP, earlyP]);
+      const p: any = pickProject(projects);
       if (!p) throw new Error("No project is linked to your account yet.");
+
+      if (pinned && pinned === p.id && early) {
+        setData(early);
+        return;
+      }
       setData(await apiFetch(`/api/client/projects/${p.id}/inclusions/`));
     })().catch((e) => setError(e.message));
   }, []);
