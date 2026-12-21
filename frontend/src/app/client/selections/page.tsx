@@ -3,12 +3,13 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { apiFetch, apiBlob, formatMoney, cn } from "@/lib/api";
+import { apiFetch, apiFetchCached, apiBlob, formatMoney, cn, peekCache, storeCache } from "@/lib/api";
 import { BlobPdfModal } from "@/components/DocumentVault";
 import { SelectionDetailList } from "@/components/client/SelectionDetailList";
 import {
   phaseAccessFromRows,
   phaseAccessState,
+  getActiveProjectId,
   pickProject,
   type PhaseAccessRow,
   STAGE_LABELS,
@@ -67,39 +68,91 @@ export default function ClientSelectionsOverviewPage() {
     let cancelled = false;
     (async () => {
       try {
-        const list = await apiFetch<ProjectSummary[]>("/api/client/projects/");
-        if (!list?.length || cancelled) {
+        const pinned = getActiveProjectId();
+
+        // Instant paint from SWR memory/session cache
+        if (pinned) {
+          const cachedDetail = peekCache<ProjectDetail>(`/api/client/projects/${pinned}/`);
+          const cachedAccess = peekCache<PhaseAccessRow[] | { results: PhaseAccessRow[] }>(
+            `/api/client/projects/${pinned}/phase-access/`
+          );
+          const cachedSels = peekCache<any>(`/api/client/projects/${pinned}/selections/`);
+          if (cachedDetail && !cancelled) {
+            setProject(cachedDetail);
+            const sel =
+              cachedDetail.selection_items ||
+              (Array.isArray(cachedSels) ? cachedSels : cachedSels?.results || cachedSels?.items || []);
+            if (sel?.length) setItems(sel);
+            setLoading(false);
+          }
+          if (cachedAccess && !cancelled) {
+            setAccessRows(Array.isArray(cachedAccess) ? cachedAccess : cachedAccess?.results || []);
+          }
+        }
+
+        // Parallel bootstrap — list + detail/access/selections for pinned id
+        const listP = apiFetchCached<ProjectSummary[] | { results: ProjectSummary[] }>(
+          "/api/client/projects/",
+          { ttlMs: 60_000 }
+        );
+        const detailEarlyP = pinned
+          ? apiFetch<ProjectDetail>(`/api/client/projects/${pinned}/`).catch(() => null)
+          : Promise.resolve(null);
+        const accessEarlyP = pinned
+          ? apiFetch<PhaseAccessRow[] | { results: PhaseAccessRow[] }>(
+              `/api/client/projects/${pinned}/phase-access/`
+            ).catch(() => null)
+          : Promise.resolve(null);
+        const selsEarlyP = pinned
+          ? apiFetch<any>(`/api/client/projects/${pinned}/selections/`).catch(() => null)
+          : Promise.resolve(null);
+
+        const [listRaw, detailEarly, accessEarly, selsEarly] = await Promise.all([
+          listP,
+          detailEarlyP,
+          accessEarlyP,
+          selsEarlyP,
+        ]);
+        if (cancelled) return;
+
+        const list = Array.isArray(listRaw) ? listRaw : (listRaw as any)?.results || [];
+        if (!list?.length) {
           setLoading(false);
           return;
         }
         const chosenProject = pickProject(list)!;
-        const detail = await apiFetch<ProjectDetail>(
-          `/api/client/projects/${chosenProject.id}/`
-        );
+        const pid = chosenProject.id;
+
+        const needRefetch = !pinned || pinned !== pid;
+        const [detail, accessRaw, selsRaw] = needRefetch
+          ? await Promise.all([
+              apiFetch<ProjectDetail>(`/api/client/projects/${pid}/`),
+              apiFetch<PhaseAccessRow[] | { results: PhaseAccessRow[] }>(
+                `/api/client/projects/${pid}/phase-access/`
+              ).catch(() => null),
+              apiFetch<any>(`/api/client/projects/${pid}/selections/`).catch(() => null),
+            ])
+          : [
+              detailEarly || (await apiFetch<ProjectDetail>(`/api/client/projects/${pid}/`)),
+              accessEarly,
+              selsEarly,
+            ];
+
         if (cancelled) return;
         setProject(detail);
-        // Backend is the source of truth for what is locked / open / approved.
-        try {
-          const rows = await apiFetch<PhaseAccessRow[] | { results: PhaseAccessRow[] }>(
-            `/api/client/projects/${chosenProject.id}/phase-access/`
-          );
-          if (!cancelled) setAccessRows(Array.isArray(rows) ? rows : rows?.results || []);
-        } catch {
-          /* fall back to local rules */
+        storeCache(`/api/client/projects/${pid}/`, "client", detail);
+
+        if (accessRaw) {
+          const rows = Array.isArray(accessRaw) ? accessRaw : accessRaw?.results || [];
+          setAccessRows(rows);
+          storeCache(`/api/client/projects/${pid}/phase-access/`, "client", accessRaw);
         }
+
         let sel = detail.selection_items || [];
-        if (!sel.length) {
-          try {
-            const extra = await apiFetch<any>(
-              `/api/client/projects/${chosenProject.id}/selections/`
-            );
-            sel = Array.isArray(extra)
-              ? extra
-              : extra?.results || extra?.items || [];
-          } catch {
-            /* ignore */
-          }
+        if (!sel.length && selsRaw) {
+          sel = Array.isArray(selsRaw) ? selsRaw : selsRaw?.results || selsRaw?.items || [];
         }
+        if (selsRaw) storeCache(`/api/client/projects/${pid}/selections/`, "client", selsRaw);
         setItems(sel);
       } catch {
         /* empty */
