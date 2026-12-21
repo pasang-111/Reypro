@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, formatMoney } from "@/lib/api";
+import { apiFetch, formatMoney, peekCache, storeCache } from "@/lib/api";
 import { Badge, Button, Modal } from "@/components/ui/primitives";
 
 type Line = { description: string; location: string; line_type: string; qty: number; unit_price: number; total_incl_gst: number };
@@ -49,20 +49,35 @@ export default function InvoicesPage() {
 
   // true after the first successful/failed load: later reloads refresh in place, no skeleton flash
   const loadedOnce = useRef(false);
-  const load = useCallback(async () => {
+    const load = useCallback(async () => {
     if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
     try {
       const params = new URLSearchParams();
       if (filter === "overdue") params.set("overdue", "1");
       else if (filter) params.set("status", filter);
       if (q.trim()) params.set("q", q.trim());
+      const invPath = `/api/office/invoices/?${params}`;
+      const billPath = "/api/office/invoices/billable/";
+      if (!filter && !q.trim()) {
+        const cInv = peekCache<{ results: Invoice[]; totals: Totals }>(invPath);
+        const cBill = peekCache<{ results: Billable[] }>(billPath);
+        if (cInv) {
+          setRows(cInv.results || []);
+          setTotals(cInv.totals);
+          loadedOnce.current = true;
+          setLoading(false);
+        }
+        if (cBill) setBillable(cBill.results || []);
+      }
       const [d, b] = await Promise.all([
-        apiFetch<{ results: Invoice[]; totals: Totals }>(`/api/office/invoices/?${params}`),
-        apiFetch<{ results: Billable[] }>("/api/office/invoices/billable/").catch(() => ({ results: [] })),
+        apiFetch<{ results: Invoice[]; totals: Totals }>(invPath),
+        apiFetch<{ results: Billable[] }>(billPath).catch(() => ({ results: [] })),
       ]);
       setRows(d.results || []);
       setTotals(d.totals);
       setBillable(b.results || []);
+      storeCache(invPath, "staff", d);
+      storeCache(billPath, "staff", b);
       setError("");
     } catch (e: any) {
       setError(e?.message || String(e));
