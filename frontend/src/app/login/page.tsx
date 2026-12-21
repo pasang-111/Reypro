@@ -33,25 +33,39 @@ async function warmLandingCache(slot: AuthRole, access: string) {
   const jobs: Promise<void>[] = [];
 
   if (slot === "client") {
+    // ONE request fills list + detail caches the home page reads
     jobs.push(
       (async () => {
-        const list = await get("/api/client/projects/");
-        storeCache("/api/client/projects/", "client", list);
-        const rows = Array.isArray(list) ? list : list?.results || [];
-        const first = rows[0];
-        if (first?.id) {
-          setActiveProjectId(first.id);
-          // Detail is what the home page actually renders — start it now
-          try {
-            const detail = await get(`/api/client/projects/${first.id}/`);
-            storeCache(`/api/client/projects/${first.id}/`, "client", detail);
-          } catch {
-            /* home will retry */
+        try {
+          const boot = await get("/api/client/bootstrap/");
+          const list = boot?.projects || [];
+          storeCache("/api/client/projects/", "client", list);
+          if (boot?.project?.id) {
+            setActiveProjectId(boot.project.id);
+            storeCache(`/api/client/projects/${boot.project.id}/`, "client", boot.project);
+            // light path alias so later ?light=1 screens can reuse
+            storeCache(`/api/client/projects/${boot.project.id}/?light=1`, "client", boot.project);
+          } else if (list[0]?.id) {
+            setActiveProjectId(list[0].id);
+          }
+        } catch {
+          // Fallback if bootstrap not deployed yet
+          const list = await get("/api/client/projects/");
+          storeCache("/api/client/projects/", "client", list);
+          const rows = Array.isArray(list) ? list : list?.results || [];
+          const first = rows[0];
+          if (first?.id) {
+            setActiveProjectId(first.id);
+            try {
+              const detail = await get(`/api/client/projects/${first.id}/?light=1`);
+              storeCache(`/api/client/projects/${first.id}/`, "client", detail);
+            } catch { /* home will retry */ }
           }
         }
       })()
     );
   } else {
+    // Staff: KPIs (now cheap + cached server-side) + recent projects in parallel
     jobs.push(
       (async () => {
         const kpis = await get("/api/supervisor/projects/kpis/");
@@ -66,10 +80,10 @@ async function warmLandingCache(slot: AuthRole, access: string) {
     );
   }
 
-  // Never block sign-in more than 2s — navigate with whatever we managed to warm.
+  // Don't hold the spinner more than 1.5s — navigate with whatever warmed.
   await Promise.race([
     Promise.allSettled(jobs),
-    new Promise((r) => setTimeout(r, 2000)),
+    new Promise((r) => setTimeout(r, 1500)),
   ]);
 }
 
