@@ -1,3 +1,4 @@
+from django.core.cache import cache
 """
 M4 Catalogue portal APIs: price-matrix grid, bulk availability, CSV template/import dry-run,
 costing panel (admin-only), preview-as-package.
@@ -32,6 +33,15 @@ class PriceMatrixView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsOffice]
 
     def get(self, request):
+        # Shared cache — matrix is large and rarely changes relative to page loads.
+        # Invalidates with catalog version bumps (product/package/colour saves).
+        from apps.projects.catalog_cache import _version
+        pkg_filter = request.query_params.get("package") or ""
+        cache_key = "office:matrix:v1:v%s:pkg=%s" % (_version(), pkg_filter)
+        hit = cache.get(cache_key)
+        if hit is not None:
+            return Response(hit)
+
         packages = list(InclusionPackage.objects.filter(is_active=True).order_by("sort_order", "name"))
         pkg_filter = request.query_params.get("package")
         if pkg_filter:
@@ -95,13 +105,16 @@ class PriceMatrixView(APIView):
                 "packages": {p.code: cell(p, "colour", c.id) for p in packages},
             })
 
-        return Response({
+        payload = {
             "packages": [{"id": p.id, "code": p.code, "name": p.name, "theme_color": p.theme_color} for p in packages],
             "products": product_grid,
             "variants": variant_grid,
             "colours": colour_grid,
             "coverage": pricing_coverage_report(),
-        })
+        }
+        cache.set(cache_key, payload, 120)
+        return Response(payload)
+
 
     def patch(self, request):
         """Bulk upsert of matrix cells in a handful of queries (was ~4 queries PER cell).
