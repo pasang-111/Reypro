@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { ProgressRing } from "@/components/ProgressTimeline";
-import { swrFetch, formatMoney, cn, peekCache } from "@/lib/api";
+import { swrFetch, formatMoney, cn, peekCache, storeCache } from "@/lib/api";
 import { pickProject, getActiveProjectId } from "@/lib/stages";
 import {
   STAGE_LABELS,
@@ -70,25 +70,36 @@ export default function ClientHomePage() {
     const jobs: Promise<unknown>[] = [];
     let startedId: number | null = null;
 
-    // Detail + selections load IN PARALLEL, each painting remembered data first (stale-while-revalidate).
     const startProject = (id: number, summary?: ProjectSummary | null) => {
       if (startedId === id) return;
       startedId = id;
-      // Show list/summary fields immediately while full detail is in flight
       if (summary) {
         setProject((prev) => prev ?? (summary as unknown as ProjectDetail));
         setLoading(false);
       }
+      // Prefer light detail for home (faster); full detail still fine if light missing
       jobs.push(
         swrFetch<ProjectDetail>(
-          `/api/client/projects/${id}/`,
+          `/api/client/projects/${id}/?light=1`,
           (d) => {
             if (cancelled) return;
             setProject(d);
             setLoading(false);
+            // Also seed the un-lighted cache key used elsewhere
+            storeCache(`/api/client/projects/${id}/`, role, d);
           },
           { role }
-        ).catch(() => {})
+        ).catch(() =>
+          swrFetch<ProjectDetail>(
+            `/api/client/projects/${id}/`,
+            (d) => {
+              if (cancelled) return;
+              setProject(d);
+              setLoading(false);
+            },
+            { role }
+          )
+        )
       );
       jobs.push(
         swrFetch<SelectionItem[] | { results: SelectionItem[] }>(
@@ -102,26 +113,46 @@ export default function ClientHomePage() {
       );
     };
 
-    // Start on the project the client already works in WITHOUT waiting for the project list.
+    // 1) Instant path: login already warmed bootstrap / project caches
     const pinned = getActiveProjectId();
     if (pinned) startProject(pinned);
 
-    // The list confirms (or corrects) which project to show.
-    const listJob = swrFetch<ProjectSummary[] | { results: ProjectSummary[] }>(
-      "/api/client/projects/",
-      (raw) => {
-        if (cancelled) return;
-        const first = pickProject(raw as any) as ProjectSummary | null;
-        if (first) startProject(first.id, first);
-      },
-      { role }
-    ).catch(() => {
-      /* offline / unauth */
-    });
+    // 2) Single bootstrap call (preferred) — fills list + project together
+    jobs.push(
+      swrFetch<any>(
+        "/api/client/bootstrap/",
+        (boot) => {
+          if (cancelled || !boot) return;
+          const list = boot.projects || [];
+          if (boot.project) {
+            setProject(boot.project);
+            setLoading(false);
+            if (boot.project.id) {
+              startedId = boot.project.id;
+              storeCache(`/api/client/projects/${boot.project.id}/`, role, boot.project);
+              storeCache("/api/client/projects/", role, list);
+            }
+          } else {
+            const first = pickProject(list) as ProjectSummary | null;
+            if (first) startProject(first.id, first);
+          }
+        },
+        { role }
+      ).catch(() => {
+        // 3) Fallback: list-only if bootstrap not deployed
+        return swrFetch<ProjectSummary[] | { results: ProjectSummary[] }>(
+          "/api/client/projects/",
+          (raw) => {
+            if (cancelled) return;
+            const first = pickProject(raw as any) as ProjectSummary | null;
+            if (first) startProject(first.id, first);
+          },
+          { role }
+        );
+      })
+    );
 
-    Promise.allSettled([listJob, ...jobs]).then(async () => {
-      // jobs started from inside the list callback exist by now; wait for them too
-      await Promise.allSettled(jobs);
+    Promise.allSettled(jobs).then(() => {
       if (!cancelled) setLoading(false);
     });
 
