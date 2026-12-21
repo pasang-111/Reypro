@@ -1,10 +1,10 @@
-from django.core.cache import cache
 """
 M4 Catalogue portal APIs: price-matrix grid, bulk availability, CSV template/import dry-run,
 costing panel (admin-only), preview-as-package.
 """
 from __future__ import annotations
 
+from django.core.cache import cache
 import csv
 import io
 from decimal import Decimal, InvalidOperation
@@ -114,7 +114,6 @@ class PriceMatrixView(APIView):
         }
         cache.set(cache_key, payload, 120)
         return Response(payload)
-
 
     def patch(self, request):
         """Bulk upsert of matrix cells in a handful of queries (was ~4 queries PER cell).
