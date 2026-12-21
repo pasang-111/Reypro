@@ -3,11 +3,13 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiFetchCached, peekCache, storeCache } from "@/lib/api";
 import {
   SELECTION_PHASES,
   SELECTION_PHASE_META,
   type SelectionPhase,
+  getActiveProjectId,
+  pickProject,
 } from "@/lib/stages";
 import type { ProjectSummary } from "@/lib/types";
 
@@ -28,54 +30,78 @@ export default function MarketplaceHubPage() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      setLoading(true);
       setError(null);
       try {
-        const list = await apiFetch<ProjectSummary[] | { results: ProjectSummary[] }>(
-          "/api/client/projects/"
+        const pinned = getActiveProjectId();
+        // Parallel bootstrap: projects + (if pinned) access/selections/catalog counts
+        const listP = apiFetchCached<ProjectSummary[] | { results: ProjectSummary[] }>(
+          "/api/client/projects/",
+          { ttlMs: 60_000 }
         );
+        const accessP = pinned
+          ? apiFetch<Access[]>(`/api/client/projects/${pinned}/phase-access/`).catch(() => null)
+          : Promise.resolve(null);
+        const selsP = pinned
+          ? apiFetch<any[]>(`/api/client/projects/${pinned}/selections/`).catch(() => null)
+          : Promise.resolve(null);
+        const catalogP = Promise.all(
+          SELECTION_PHASES.map(async (ph) => {
+            const path = `/api/client/catalog-products/?phase=${ph}`;
+            const cached = peekCache<any[]>(path);
+            if (cached) return Array.isArray(cached) ? cached.length : 0;
+            try {
+              const rows = await apiFetch<any[]>(path);
+              storeCache(path, "client", rows);
+              return Array.isArray(rows) ? rows.length : 0;
+            } catch {
+              return 0;
+            }
+          })
+        );
+
+        const [list, accessEarly, selsEarly, productCounts] = await Promise.all([
+          listP, accessP, selsP, catalogP,
+        ]);
+        if (cancelled) return;
+
         const projects = Array.isArray(list) ? list : list.results || [];
         if (!projects.length) {
           setError("No project linked to your account.");
           return;
         }
-        const id = projects[0].id;
-        let accessRows: Access[] = [];
-        try {
-          accessRows = await apiFetch<Access[]>(`/api/client/projects/${id}/phase-access/`);
-        } catch (e) {
-          console.error(e);
-          accessRows = SELECTION_PHASES.map((p) => ({ phase: p, state: "open" }));
+        const chosen = pickProject(projects) || projects[0];
+        const id = chosen.id;
+
+        let accessRows: Access[] =
+          pinned && pinned === id && accessEarly
+            ? accessEarly
+            : [];
+        if (!accessRows.length) {
+          try {
+            accessRows = await apiFetch<Access[]>(`/api/client/projects/${id}/phase-access/`);
+          } catch {
+            accessRows = SELECTION_PHASES.map((ph) => ({ phase: ph, state: "open" }));
+          }
         }
-        const productCounts = await Promise.all(
-          SELECTION_PHASES.map(async (p) => {
-            try {
-              const rows = await apiFetch<any[]>(
-                `/api/client/catalog-products/?phase=${p}`
-              );
-              return Array.isArray(rows) ? rows.length : 0;
-            } catch (e) {
-              console.error(e);
-              return 0;
-            }
-          })
+
+        let arr: any[] = [];
+        if (pinned && pinned === id && selsEarly) {
+          arr = Array.isArray(selsEarly) ? selsEarly : [];
+        } else {
+          try {
+            const sels = await apiFetch<any[]>(`/api/client/projects/${id}/selections/`);
+            arr = Array.isArray(sels) ? sels : [];
+          } catch { /* ignore */ }
+        }
+        const selectedCounts = SELECTION_PHASES.map(
+          (ph) => arr.filter((s) => (s.phase || "") === ph).length
         );
-        let selectedCounts = [0, 0, 0];
-        try {
-          const sels = await apiFetch<any[]>(`/api/client/projects/${id}/selections/`);
-          const arr = Array.isArray(sels) ? sels : [];
-          selectedCounts = SELECTION_PHASES.map(
-            (p) => arr.filter((s) => (s.phase || "") === p).length
-          );
-        } catch (e) {
-          console.error(e);
-        }
+
         if (cancelled) return;
         setAccess(accessRows);
         setCounts({
           sof: { products: productCounts[0], selected: selectedCounts[0] },
           internal: { products: productCounts[1], selected: selectedCounts[1] },
-          // windows folded into SOF — no separate count
         });
       } catch (e) {
         console.error(e);
