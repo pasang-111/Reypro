@@ -3,11 +3,75 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { API_BASE, primeCached } from "@/lib/api";
-import { storeSession } from "@/lib/auth-storage";
+import { API_BASE, getApiBase, primeCached, storeCache } from "@/lib/api";
+import { storeSession, type AuthRole } from "@/lib/auth-storage";
+import { setActiveProjectId } from "@/lib/stages";
 
 const API = API_BASE;
 const STAFF_ROLES = ["OFFICE", "ADMIN", "SUPER_ADMIN"];
+
+/**
+ * After login the landing page has an empty SWR cache, so it would wait on the network.
+ * Warm the critical endpoints (bounded wait) so /client and /admin can paint immediately.
+ */
+async function warmLandingCache(slot: AuthRole, access: string) {
+  const base = getApiBase();
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${access}`,
+    "Content-Type": "application/json",
+  };
+  if (/\.devtunnels\.ms|\.ngrok/i.test(base)) {
+    headers["X-Tunnel-Skip-AntiPhishing-Page"] = "true";
+  }
+
+  const get = async (path: string) => {
+    const res = await fetch(`${base}${path}`, { headers });
+    if (!res.ok) throw new Error(String(res.status));
+    return res.json();
+  };
+
+  const jobs: Promise<void>[] = [];
+
+  if (slot === "client") {
+    jobs.push(
+      (async () => {
+        const list = await get("/api/client/projects/");
+        storeCache("/api/client/projects/", "client", list);
+        const rows = Array.isArray(list) ? list : list?.results || [];
+        const first = rows[0];
+        if (first?.id) {
+          setActiveProjectId(first.id);
+          // Detail is what the home page actually renders — start it now
+          try {
+            const detail = await get(`/api/client/projects/${first.id}/`);
+            storeCache(`/api/client/projects/${first.id}/`, "client", detail);
+          } catch {
+            /* home will retry */
+          }
+        }
+      })()
+    );
+  } else {
+    jobs.push(
+      (async () => {
+        const kpis = await get("/api/supervisor/projects/kpis/");
+        storeCache("/api/supervisor/projects/kpis/", "staff", kpis);
+      })()
+    );
+    jobs.push(
+      (async () => {
+        const recent = await get("/api/supervisor/projects/?ordering=-updated_at&limit=8");
+        storeCache("/api/supervisor/projects/?ordering=-updated_at&limit=8", "staff", recent);
+      })()
+    );
+  }
+
+  // Never block sign-in more than 2s — navigate with whatever we managed to warm.
+  await Promise.race([
+    Promise.allSettled(jobs),
+    new Promise((r) => setTimeout(r, 2000)),
+  ]);
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -54,6 +118,15 @@ export default function LoginPage() {
       // /api/auth/me/ returns exactly this payload: hand it to the shell so it paints the name,
       // role and brands immediately instead of asking the server again.
       if (data.user) primeCached("/api/auth/me/", data.user, slot);
+
+      // Warm landing-page data so the first paint is not a skeleton wall.
+      if (data.access) {
+        try {
+          await warmLandingCache(slot, data.access);
+        } catch {
+          /* landing pages will fetch themselves */
+        }
+      }
 
       const roleRaw = String(data.user?.role || data.user?.profile?.role || "").toUpperCase();
       const isClient = slot === "client";
