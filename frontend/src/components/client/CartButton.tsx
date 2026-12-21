@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { apiFetch, apiFetchCached, formatMoney } from "@/lib/api";
 import { SelectionGroups } from "@/components/client/SelectionGroups";
-import { pickProject, ACTIVE_PROJECT_EVENT } from "@/lib/stages";
+import { getActiveProjectId, pickProject, ACTIVE_PROJECT_EVENT } from "@/lib/stages";
 
 export const CART_EVENT = "reypro:cart";
 
@@ -23,7 +23,11 @@ export function CartButton() {
   pidRef.current = pid;
 
   useEffect(() => {
-    apiFetchCached("/api/client/projects/")
+    // Pin first so cart can load without waiting for the projects list
+    const pinned = getActiveProjectId();
+    if (pinned) setPid(pinned);
+
+    apiFetchCached("/api/client/projects/", { ttlMs: 60_000 })
       .then((d) => {
         const chosen = pickProject(d) as any;
         setPid(chosen?.id ?? null);
