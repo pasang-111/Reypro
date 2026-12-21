@@ -6,7 +6,7 @@
  */
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { apiFetch, cn } from "@/lib/api";
+import { apiFetch, cn, peekCache, storeCache } from "@/lib/api";
 import { Badge, Button, EmptyState, Input, Modal } from "@/components/ui/primitives";
 
 type ClientRow = {
@@ -80,6 +80,16 @@ export function ClientsAdmin() {
   const loadedOnce = useRef(false);
   const load = useCallback(async () => {
     if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
+    const C_PATH = "/api/supervisor/clients/";
+    const B_PATH = "/api/supervisor/brands/";
+    const cC = peekCache(C_PATH);
+    const cB = peekCache(B_PATH);
+    if (cC) {
+      setClients(Array.isArray(cC) ? cC : (cC as any).results || []);
+      loadedOnce.current = true;
+      setLoading(false);
+    }
+    if (cB) setBrands(Array.isArray(cB) ? cB : (cB as any).results || []);
     try {
       const [clientData, brandData] = await Promise.all([
         apiFetch<ClientRow[] | { results: ClientRow[] }>("/api/supervisor/clients/"),
@@ -90,6 +100,8 @@ export function ClientsAdmin() {
       setClients(Array.isArray(clientData) ? clientData : clientData?.results || []);
       const blist = Array.isArray(brandData) ? brandData : (brandData as { results?: BrandOption[] })?.results || [];
       setBrands(blist);
+      storeCache(C_PATH, "staff", clientData);
+      storeCache(B_PATH, "staff", brandData);
     } catch {
       if (!loadedOnce.current) setClients([]);
     } finally {
