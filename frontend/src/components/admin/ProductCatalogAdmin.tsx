@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch, formatMoney, cn, mediaUrl } from "@/lib/api";
+import { apiFetch, formatMoney, cn, mediaUrl, peekCache, storeCache, apiFetchCached } from "@/lib/api";
 import { fileToDataUrl } from "@/lib/image";
 import {
   PHASE_LABELS,
@@ -341,8 +341,10 @@ export function ProductCatalogAdmin() {
   const [filterCat, setFilterCat] = useState<number | "">("");
 
   useEffect(() => {
-    apiFetch<{ id: number; name: string; swatch: string; group: string }[]>(
-      "/api/supervisor/catalog-products/colour-finishes/"
+    // Colour finishes change rarely — cache 5 minutes across admin pages
+    apiFetchCached<{ id: number; name: string; swatch: string; group: string }[]>(
+      "/api/supervisor/catalog-products/colour-finishes/",
+      { ttlMs: 5 * 60_000 }
     )
       .then((rows) => setFinishList(Array.isArray(rows) ? rows : []))
       .catch(() => setFinishList([]));
@@ -356,20 +358,32 @@ export function ProductCatalogAdmin() {
   // Skeleton only for the very first load. Every later reload (after save/delete/toggle) refreshes
   // the grid in place, so the page never "blinks" back to grey placeholders.
   const loadedOnce = useRef(false);
+  const PROD_PATH = "/api/supervisor/catalog-products/?include_inactive=1";
+  const CAT_PATH = "/api/supervisor/selection-categories/?include_inactive=1";
 
   const load = useCallback(async (_silent?: unknown) => {
+    // Instant paint from SWR cache on revisit
+    const cachedProd = peekCache<CatalogProduct[] | { results: CatalogProduct[] }>(PROD_PATH);
+    const cachedCat = peekCache<SelectionCategory[] | { results: SelectionCategory[] }>(CAT_PATH);
+    if (cachedProd) {
+      setItems(Array.isArray(cachedProd) ? cachedProd : cachedProd.results || []);
+      loadedOnce.current = true;
+      setLoading(false);
+    }
+    if (cachedCat) {
+      setCategories(Array.isArray(cachedCat) ? cachedCat : cachedCat.results || []);
+    }
+
     if (!loadedOnce.current) setLoading(true);
     try {
       const [prodRes, catRes] = await Promise.all([
-        apiFetch<CatalogProduct[] | { results: CatalogProduct[] }>(
-          "/api/supervisor/catalog-products/?include_inactive=1"
-        ),
-        apiFetch<SelectionCategory[] | { results: SelectionCategory[] }>(
-          "/api/supervisor/selection-categories/?include_inactive=1"
-        ),
+        apiFetch<CatalogProduct[] | { results: CatalogProduct[] }>(PROD_PATH),
+        apiFetch<SelectionCategory[] | { results: SelectionCategory[] }>(CAT_PATH),
       ]);
       setItems(Array.isArray(prodRes) ? prodRes : prodRes.results || []);
       setCategories(Array.isArray(catRes) ? catRes : catRes.results || []);
+      storeCache(PROD_PATH, "staff", prodRes);
+      storeCache(CAT_PATH, "staff", catRes);
       loadedOnce.current = true;
     } catch {
       if (!loadedOnce.current) {
