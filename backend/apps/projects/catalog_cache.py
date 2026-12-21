@@ -1,4 +1,3 @@
-
 """
 Short-lived cache for the client catalogue response.
 
@@ -16,7 +15,7 @@ from django.db.models.signals import m2m_changed, post_delete, post_save
 from rest_framework.response import Response
 from rest_framework.utils.encoders import JSONEncoder
 
-TTL_SECONDS = 60
+TTL_SECONDS = 300  # 5 min; version bump still invalidates on writes
 VERSION_KEY = "catalog:version"
 
 # Every model whose change can alter what the catalogue endpoint returns.
