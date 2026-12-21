@@ -39,9 +39,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [pathname, isPublic]);
 
   if (isPublic) return <>{children}</>;
+
+  // After login the token is already in localStorage — show the portal immediately.
+  // Only blank when we truly have no session (or we are still on the server render).
+  const live =
+    typeof window !== "undefined" && hasLiveSession(roleForPath(pathname));
+  if (live) return <>{children}</>;
+
   // A themed blank (not `null`) so a full page load never flashes white while the session is checked.
-  if (!mounted || !hasLiveSession(roleForPath(pathname))) {
+  if (!mounted) {
     return <div className="min-h-screen bg-[var(--rc-bg)]" aria-busy="true" />;
   }
-  return <>{children}</>;
+  return <div className="min-h-screen bg-[var(--rc-bg)]" aria-busy="true" />;
 }
