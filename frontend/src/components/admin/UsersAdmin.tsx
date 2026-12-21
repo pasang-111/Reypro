@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { apiFetch, cn } from "@/lib/api";
+import { apiFetch, cn, peekCache, storeCache } from "@/lib/api";
 import { Badge, Button, EmptyState, Input, Modal, Select } from "@/components/ui/primitives";
 
 type UserRow = {
@@ -78,11 +78,19 @@ export function UsersAdmin() {
   const loadedOnce = useRef(false);
   const load = useCallback(async () => {
     if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
+    const U_PATH = "/api/supervisor/users/";
+    const cached = peekCache(U_PATH);
+    if (cached) {
+      setUsers(Array.isArray(cached) ? cached : (cached as any).results || []);
+      loadedOnce.current = true;
+      setLoading(false);
+    }
     try {
       const data = await apiFetch<UserRow[] | { results: UserRow[] }>(
         "/api/supervisor/users/"
       );
       setUsers(Array.isArray(data) ? data : data?.results || []);
+      storeCache(U_PATH, "staff", data);
     } catch {
       if (!loadedOnce.current) setUsers([]);
     } finally {
