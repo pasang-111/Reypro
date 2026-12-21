@@ -215,6 +215,11 @@ class ApprovalStage(models.Model):
     class Meta:
         unique_together = [("project", "stage_key")]
         ordering = ["project", "stage_key"]
+        indexes = [
+            models.Index(fields=["status"], name="apprstage_status_idx"),
+            models.Index(fields=["stage_key", "status"], name="apprstage_key_status_idx"),
+            models.Index(fields=["project", "status"], name="apprstage_proj_status_idx"),
+        ]
 
     def __str__(self):
         return f"{self.project_id} · {self.stage_key} · {self.status}"
