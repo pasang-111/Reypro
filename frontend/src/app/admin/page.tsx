@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { swrFetch, formatMoney, unwrap } from "@/lib/api";
+import { swrFetch, formatMoney, unwrap, peekCache } from "@/lib/api";
 import type { OfficeKPI } from "@/lib/reycorp-types";
 
 type ProjectRow = {
@@ -81,10 +81,39 @@ const STATUS_TONE: Record<string, string> = {
   stone: "bg-stone-100 text-stone-700",
 };
 
+const KPI_PATH = "/api/supervisor/projects/kpis/";
+const RECENT_PATH = "/api/supervisor/projects/?ordering=-updated_at&limit=8";
+
 export default function OfficeDashboardPage() {
-  const [kpi, setKpi] = useState<OfficeKPI>(EMPTY_KPI);
-  const [recent, setRecent] = useState<ProjectRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Seed from login-warmed SWR cache so the dashboard is not a wall of skeletons
+  const [kpi, setKpi] = useState<OfficeKPI>(() => {
+    if (typeof window === "undefined") return EMPTY_KPI;
+    const d = peekCache<Partial<OfficeKPI> & Record<string, number>>(KPI_PATH);
+    if (!d) return EMPTY_KPI;
+    return {
+      active_projects: Number(d.active_projects ?? d.total_projects ?? 0),
+      selections_in_progress: Number(d.selections_in_progress ?? 0),
+      outstanding_colour_selections: Number(d.outstanding_colour_selections ?? 0),
+      waiting_for_approval: Number(d.waiting_for_approval ?? d.pending_approvals ?? 0),
+      awaiting_signature: Number(d.awaiting_signature ?? 0),
+      overdue_selections: Number(d.overdue_selections ?? d.stalled_selections ?? 0),
+      unpaid_invoices: Number(d.unpaid_invoices ?? 0),
+      outstanding_payments: Number(d.outstanding_payments ?? 0),
+      approved_selections: Number(d.approved_selections ?? 0),
+      pending_purchase_orders: Number(d.pending_purchase_orders ?? 0),
+    };
+  });
+  const [recent, setRecent] = useState<ProjectRow[]>(() => {
+    if (typeof window === "undefined") return [];
+    const d = peekCache<ProjectRow[] | { results: ProjectRow[] }>(RECENT_PATH);
+    if (!d) return [];
+    return (Array.isArray(d) ? d : d.results || []).slice(0, 8);
+  });
+  const [loading, setLoading] = useState(() => {
+    if (typeof window === "undefined") return true;
+    // If login already warmed both endpoints, skip the skeleton entirely
+    return !(peekCache(KPI_PATH) && peekCache(RECENT_PATH));
+  });
   const [error, setError] = useState<string | null>(null);
 
   // Count of the two requests that have produced data at least once (cached OR fresh).
