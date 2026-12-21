@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { ProgressRing } from "@/components/ProgressTimeline";
-import { swrFetch, formatMoney, cn } from "@/lib/api";
+import { swrFetch, formatMoney, cn, peekCache } from "@/lib/api";
 import { pickProject, getActiveProjectId } from "@/lib/stages";
 import {
   STAGE_LABELS,
@@ -32,11 +32,37 @@ const STAGE_ICONS: Record<string, string> = {
 };
 
 export default function ClientHomePage() {
-  const [project, setProject] = useState<ProjectDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Seed from SWR cache (warmed at login) so the first paint is real content, not "Loading…"
+  const [project, setProject] = useState<ProjectDetail | null>(() => {
+    if (typeof window === "undefined") return null;
+    const pinned = getActiveProjectId();
+    if (pinned) {
+      const d = peekCache<ProjectDetail>(`/api/client/projects/${pinned}/`);
+      if (d) return d;
+    }
+    const list = peekCache<ProjectSummary[] | { results: ProjectSummary[] }>("/api/client/projects/");
+    const rows = Array.isArray(list) ? list : list?.results || [];
+    const first = rows[0] as any;
+    return first ? (first as ProjectDetail) : null;
+  });
+  const [loading, setLoading] = useState(() => {
+    if (typeof window === "undefined") return true;
+    const pinned = getActiveProjectId();
+    if (pinned && peekCache(`/api/client/projects/${pinned}/`)) return false;
+    if (peekCache("/api/client/projects/")) return false;
+    return true;
+  });
   const [shakeKey, setShakeKey] = useState<string | null>(null);
 
-  const [extraSelections, setExtraSelections] = useState<SelectionItem[]>([]);
+  const [extraSelections, setExtraSelections] = useState<SelectionItem[]>(() => {
+    if (typeof window === "undefined") return [];
+    const pinned = getActiveProjectId();
+    if (!pinned) return [];
+    const sels = peekCache<SelectionItem[] | { results: SelectionItem[] }>(
+      `/api/client/projects/${pinned}/selections/`
+    );
+    return Array.isArray(sels) ? sels : (sels as any)?.results || [];
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -45,9 +71,14 @@ export default function ClientHomePage() {
     let startedId: number | null = null;
 
     // Detail + selections load IN PARALLEL, each painting remembered data first (stale-while-revalidate).
-    const startProject = (id: number) => {
+    const startProject = (id: number, summary?: ProjectSummary | null) => {
       if (startedId === id) return;
       startedId = id;
+      // Show list/summary fields immediately while full detail is in flight
+      if (summary) {
+        setProject((prev) => prev ?? (summary as unknown as ProjectDetail));
+        setLoading(false);
+      }
       jobs.push(
         swrFetch<ProjectDetail>(
           `/api/client/projects/${id}/`,
@@ -81,7 +112,7 @@ export default function ClientHomePage() {
       (raw) => {
         if (cancelled) return;
         const first = pickProject(raw as any) as ProjectSummary | null;
-        if (first) startProject(first.id);
+        if (first) startProject(first.id, first);
       },
       { role }
     ).catch(() => {
