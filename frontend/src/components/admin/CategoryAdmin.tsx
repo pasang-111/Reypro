@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { apiFetch, cn } from "@/lib/api";
+import { apiFetch, cn, peekCache, storeCache } from "@/lib/api";
 import {
   PHASE_LABELS,
   PHASE_ORDER,
@@ -56,13 +56,19 @@ export function CategoryAdmin() {
 
   // true after the first successful/failed load: later reloads refresh in place, no skeleton flash
   const loadedOnce = useRef(false);
+  const CAT_PATH = "/api/supervisor/selection-categories/?include_inactive=1";
   const load = useCallback(async () => {
+    const cached = peekCache<SelectionCategory[] | { results: SelectionCategory[] }>(CAT_PATH);
+    if (cached) {
+      setItems(Array.isArray(cached) ? cached : cached.results || []);
+      loadedOnce.current = true;
+      setLoading(false);
+    }
     if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
     try {
-      const data = await apiFetch<SelectionCategory[] | { results: SelectionCategory[] }>(
-        "/api/supervisor/selection-categories/?include_inactive=1"
-      );
+      const data = await apiFetch<SelectionCategory[] | { results: SelectionCategory[] }>(CAT_PATH);
       setItems(Array.isArray(data) ? data : data.results || []);
+      storeCache(CAT_PATH, "staff", data);
     } catch {
       if (!loadedOnce.current) setItems([]);
     } finally {
