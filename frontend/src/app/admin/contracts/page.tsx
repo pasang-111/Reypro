@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { OfficePage, Card, Badge, EmptyHint } from "@/components/office/OfficePage";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, peekCache, storeCache } from "@/lib/api";
 
 type ContractRow = {
   id: number;
@@ -46,15 +46,27 @@ export default function ContractsPage() {
 
   const load = useCallback(async () => {
     setErr("");
+    const C = "/api/office/contracts/";
+    const P = "/api/office/packages/";
+    const R = "/api/supervisor/projects/";
+    const cC = peekCache(C);
+    const cP = peekCache(P);
+    const cR = peekCache(R);
+    if (cC) setRows(Array.isArray(cC) ? cC : (cC as any)?.results || []);
+    if (cP) setPackages(Array.isArray(cP) ? cP : (cP as any)?.results || []);
+    if (cR) setProjects(Array.isArray(cR) ? cR : (cR as any)?.results || []);
     try {
       const [cons, pkgs, projs] = await Promise.all([
-        apiFetch<any>("/api/office/contracts/").catch(() => []),
-        apiFetch<any>("/api/office/packages/").catch(() => []),
-        apiFetch<any>("/api/supervisor/projects/").catch(() => []),
+        apiFetch<any>(C).catch(() => []),
+        apiFetch<any>(P).catch(() => []),
+        apiFetch<any>(R).catch(() => []),
       ]);
       setRows(Array.isArray(cons) ? cons : cons?.results || []);
       setPackages(Array.isArray(pkgs) ? pkgs : pkgs?.results || []);
       setProjects(Array.isArray(projs) ? projs : projs?.results || []);
+      storeCache(C, "staff", cons);
+      storeCache(P, "staff", pkgs);
+      storeCache(R, "staff", projs);
     } catch (e: any) {
       setErr(e?.message || String(e));
     }
