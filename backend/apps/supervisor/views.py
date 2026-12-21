@@ -3,6 +3,7 @@ Supervisor Command Center API.
 """
 import os
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.db.models import Q, Count
 from django.utils import timezone
 from apps.projects.notify import notify_client
@@ -259,68 +260,108 @@ class SupervisorProjectViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=["get"])
     def kpis(self, request):
+        """Dashboard KPIs — 2 aggregates + 30s cache instead of a dozen COUNT queries."""
         qs = self.get_queryset().filter(is_active=True)
         brand = request.query_params.get("brand")
         if brand:
             qs = qs.filter(brand__slug=brand)
 
-        stalled = qs.filter(is_bottleneck=True).count()
-        pending = ApprovalStage.objects.filter(
-            project__in=qs, status__in=["submitted", "under_review"]
-        ).count()
-        revision = ApprovalStage.objects.filter(
-            project__in=qs, status="revision_requested"
-        ).count()
-        approved_sel = ApprovalStage.objects.filter(
-            project__in=qs,
-            stage_key__in=["sof_external", "harvey_norman", "window_selection"],
-            status="approved",
-        ).count()
-        ready_noc = qs.filter(current_stage__in=["approved_docs", "commencement_letter"]).count()
-        active = qs.filter(
-            current_stage__in=[
-                "active_construction",
-                "sof_external",
-                "harvey_norman",
-                "window_selection",
-                "sit",
-                "approved_docs",
-            ]
-        ).count()
-        in_progress = ApprovalStage.objects.filter(
-            project__in=qs,
-            stage_key__in=["sof_external", "harvey_norman", "window_selection"],
-            status__in=["pending", "submitted", "under_review", "revision_requested"],
-        ).count()
-        colour_outstanding = ApprovalStage.objects.filter(
-            project__in=qs,
-            stage_key="harvey_norman",
-            status__in=["pending", "revision_requested"],
-        ).count()
-        awaiting_sig = ApprovalStage.objects.filter(
-            project__in=qs, status="submitted"
-        ).count()
+        cache_key = "office:kpis:v2:brand=%s" % (brand or "all")
+        hit = cache.get(cache_key)
+        if hit is not None:
+            return Response(hit)
 
-        return Response({
+        project_ids = list(qs.values_list("id", flat=True))
+
+        proj = qs.aggregate(
+            total_projects=Count("id"),
+            stalled=Count("id", filter=Q(is_bottleneck=True)),
+            ready_noc=Count(
+                "id",
+                filter=Q(current_stage__in=["approved_docs", "commencement_letter"]),
+            ),
+            active=Count(
+                "id",
+                filter=Q(
+                    current_stage__in=[
+                        "active_construction",
+                        "sof_external",
+                        "harvey_norman",
+                        "window_selection",
+                        "sit",
+                        "approved_docs",
+                    ]
+                ),
+            ),
+        )
+
+        if project_ids:
+            stage = ApprovalStage.objects.filter(project_id__in=project_ids).aggregate(
+                pending=Count("id", filter=Q(status__in=["submitted", "under_review"])),
+                revision=Count("id", filter=Q(status="revision_requested")),
+                approved_sel=Count(
+                    "id",
+                    filter=Q(
+                        stage_key__in=["sof_external", "harvey_norman", "window_selection"],
+                        status="approved",
+                    ),
+                ),
+                in_progress=Count(
+                    "id",
+                    filter=Q(
+                        stage_key__in=["sof_external", "harvey_norman", "window_selection"],
+                        status__in=[
+                            "pending",
+                            "submitted",
+                            "under_review",
+                            "revision_requested",
+                        ],
+                    ),
+                ),
+                colour_outstanding=Count(
+                    "id",
+                    filter=Q(
+                        stage_key="harvey_norman",
+                        status__in=["pending", "revision_requested"],
+                    ),
+                ),
+                awaiting_sig=Count("id", filter=Q(status="submitted")),
+            )
+        else:
+            stage = {
+                "pending": 0,
+                "revision": 0,
+                "approved_sel": 0,
+                "in_progress": 0,
+                "colour_outstanding": 0,
+                "awaiting_sig": 0,
+            }
+
+        total = proj["total_projects"] or 0
+        stalled = proj["stalled"] or 0
+        pending = stage["pending"] or 0
+        payload = {
             # legacy admin keys
-            "active_builds": active,
+            "active_builds": proj["active"] or 0,
             "pending_approvals": pending,
             "stalled_selections": stalled,
-            "ready_for_noc_commencement": ready_noc,
-            "total_projects": qs.count(),
+            "ready_for_noc_commencement": proj["ready_noc"] or 0,
+            "total_projects": total,
             # office dashboard keys
-            "active_projects": qs.count(),
-            "selections_in_progress": in_progress,
-            "outstanding_colour_selections": colour_outstanding,
+            "active_projects": total,
+            "selections_in_progress": stage["in_progress"] or 0,
+            "outstanding_colour_selections": stage["colour_outstanding"] or 0,
             "waiting_for_approval": pending,
-            "awaiting_signature": awaiting_sig,
+            "awaiting_signature": stage["awaiting_sig"] or 0,
             "overdue_selections": stalled,
             "unpaid_invoices": 0,
             "outstanding_payments": 0,
-            "approved_selections": approved_sel,
+            "approved_selections": stage["approved_sel"] or 0,
             "pending_purchase_orders": 0,
-            "revision_requested": revision,
-        })
+            "revision_requested": stage["revision"] or 0,
+        }
+        cache.set(cache_key, payload, 30)
+        return Response(payload)
 
 
 # ─── Staff users (admin creates supervisors / office / admin — NOT clients) ───
