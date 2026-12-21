@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { apiFetch, formatMoney } from "@/lib/api";
-import { pickProject } from "@/lib/stages";
+import { apiFetch, apiFetchCached, formatMoney, peekCache, storeCache } from "@/lib/api";
+import { getActiveProjectId, pickProject } from "@/lib/stages";
 
 type Breakdown = {
   package?: string;
@@ -26,24 +26,43 @@ export default function ClientVariationsPage() {
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
-    setLoading(true);
     setError("");
     try {
-      const list = await apiFetch<any>("/api/client/projects/");
+      const pinned = getActiveProjectId();
+      if (pinned) {
+        const cached = peekCache<Breakdown>(`/api/office/projects/${pinned}/variation/`);
+        if (cached) { setProjectId(pinned); setBd(cached); setLoading(false); }
+      } else {
+        setLoading(true);
+      }
+
+      const projectsP = apiFetchCached<any>("/api/client/projects/", { ttlMs: 60_000 });
+      const varEarlyP = pinned
+        ? apiFetch<Breakdown>(`/api/office/projects/${pinned}/variation/`).catch(() => null)
+        : Promise.resolve(null);
+      const [list, varEarly] = await Promise.all([projectsP, varEarlyP]);
       const project = pickProject(list);
       if (!project) {
         setError("No project found.");
         return;
       }
       setProjectId(project.id);
+
+      if (pinned && pinned === project.id && varEarly) {
+        setBd(varEarly);
+        storeCache(`/api/office/projects/${project.id}/variation/`, "client", varEarly);
+        return;
+      }
+
       try {
         const data = await apiFetch<Breakdown>(`/api/office/projects/${project.id}/variation/`);
         setBd(data);
+        storeCache(`/api/office/projects/${project.id}/variation/`, "client", data);
       } catch {
         // Client may not have office route — try client summary
         try {
           const sum = await apiFetch<any>(`/api/client/projects/${project.id}/selection-summary/`);
-          setBd({
+          const mapped: Breakdown = {
             model_lines: (sum?.phases || []).flatMap((ph: any) =>
               (ph.categories || []).flatMap((c: any) =>
                 (c.subcategories || []).flatMap((s: any) =>
@@ -58,7 +77,8 @@ export default function ClientVariationsPage() {
               )
             ),
             total_incl_gst: sum?.total_amount,
-          });
+          };
+          setBd(mapped);
         } catch (e: any) {
           setError(e?.message || "Could not load variation");
         }
