@@ -8,6 +8,7 @@ import { apiFetch, cn, formatMoney, swrFetch } from "@/lib/api";
 import { CART_EVENT } from "@/components/client/CartButton";
 import { DocumentVault } from "@/components/DocumentVault";
 import {
+  getActiveProjectId,
   pickProject,
   projectSlug,
   STAGE_LABELS,
@@ -113,14 +114,27 @@ export default function MyProgressPage() {
   useEffect(() => {
     const h = window.location.hash.slice(1) as Tab;
     if (TABS.includes(h)) setTab(h);
+
+    // Start immediately with pinned project id so detail/workflow can load in parallel
+    // with the projects list (no waterfall).
+    const pinned = getActiveProjectId();
+    if (pinned) setProject((prev: any) => prev || { id: pinned });
+
     swrFetch<any>("/api/client/projects/", (d) => {
       const p = pickProject(d);
       if (p) setProject(p);
-      else setError("No projects yet.");
+      else if (!pinned) setError("No projects yet.");
     }).catch(fail);
   }, []);
 
-  // Each section loads on its own, so a slow one never blocks the page.
+  // Core data always needed for header / phases tab
+  useEffect(() => {
+    if (!pid) return;
+    swrFetch(`/api/client/projects/${pid}/`, setDetail).catch(fail);
+    swrFetch(`/api/office/projects/${pid}/workflow/`, setFlow).catch(fail);
+  }, [pid]);
+
+  // Selections-related: cart + inclusions (stats + selections tab)
   const loadItems = useCallback(() => {
     if (!pid) return;
     swrFetch(`/api/client/projects/${pid}/cart/`, setCart).catch(fail);
@@ -129,15 +143,30 @@ export default function MyProgressPage() {
 
   useEffect(() => {
     if (!pid) return;
+    // Needed for the 4 summary cards on every visit
     loadItems();
-    swrFetch(`/api/client/projects/${pid}/`, setDetail).catch(fail);
-    swrFetch(`/api/office/projects/${pid}/workflow/`, setFlow).catch(fail);
-    swrFetch(`/api/client/projects/${pid}/colours/`, setColours).catch(fail);
-    swrFetch(`/api/client/projects/${pid}/payments/`, setPay).catch(fail);
-    swrFetch<any>(`/api/client/projects/${pid}/contributions/`, setUploads).catch(fail);
     window.addEventListener(CART_EVENT, loadItems);
     return () => window.removeEventListener(CART_EVENT, loadItems);
   }, [pid, loadItems]);
+
+  // Tab-scoped loads — only hit the API when the user opens that tab
+  useEffect(() => {
+    if (!pid) return;
+    if (tab === "colours" && colours == null) {
+      swrFetch(`/api/client/projects/${pid}/colours/`, setColours).catch(fail);
+    }
+    if (tab === "payments" && pay == null) {
+      swrFetch(`/api/client/projects/${pid}/payments/`, setPay).catch(fail);
+    }
+    if (tab === "uploads" && uploads == null) {
+      swrFetch<any>(`/api/client/projects/${pid}/contributions/`, setUploads).catch(fail);
+    }
+    // Preload outstanding amount for the summary card once
+    if (pay == null && tab !== "payments") {
+      // light: only first time, non-blocking
+      swrFetch(`/api/client/projects/${pid}/payments/`, setPay).catch(() => {});
+    }
+  }, [pid, tab, colours, pay, uploads]);
 
   const phases: Phase[] = useMemo(
     () => (flow?.phases || []).filter((p: Phase) => p.show_in_my_progress !== false),
