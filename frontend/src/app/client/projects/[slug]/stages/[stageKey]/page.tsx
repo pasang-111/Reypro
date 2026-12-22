@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { setActiveProjectId } from "@/lib/stages";
-import { apiFetch, formatMoney, cn, apiBlob, saveBlob, mediaUrl } from "@/lib/api";
+import { apiFetch, formatMoney, cn, apiBlob, saveBlob, mediaUrl, swrFetch, peekCache } from "@/lib/api";
 import {
   STAGE_LABELS,
   STAGE_STATUS_LABELS,
@@ -63,7 +63,7 @@ function PhaseRecords({ projectId, stageKey, documents, items, phase }: {
               <li key={l.id} className="flex gap-3 px-4 py-3">
                 {l.display_image_url && (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img loading="lazy" decoding="async" src={mediaUrl(l.display_image_url)} alt="" className="h-14 w-14 rounded-lg object-cover" />
+                  <img loading="lazy" decoding="async" src={mediaUrl(l.display_image_url, 160)} alt="" className="h-14 w-14 rounded-lg object-cover" />
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium">{l.name}</div>
@@ -163,16 +163,19 @@ export default function ClientStageDetailPage() {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    const projectPath = `/api/client/projects/${projectId}/`;
+    const stagePath = `/api/client/projects/${projectId}/stages/${stageKey}/`;
+    if (!peekCache(projectPath, "client") || !peekCache(stagePath, "client")) setLoading(true);
     setError("");
     try {
-      const [proj, stage] = await Promise.all([
-        apiFetch<ProjectDetail>(`/api/client/projects/${projectId}/`),
-        apiFetch<ClientStageDetail>(`/api/client/projects/${projectId}/stages/${stageKey}/`),
-      ]);
-      setProject(proj);
       setActiveProjectId(projectId);
-      setDetail(stage);
+      let hasProject = false;
+      let hasStage = false;
+      const done = () => { if (hasProject && hasStage) setLoading(false); };
+      await Promise.all([
+        swrFetch<ProjectDetail>(projectPath, (p) => { setProject(p); hasProject = true; done(); }, { role: "client" }),
+        swrFetch<ClientStageDetail>(stagePath, (d) => { setDetail(d); hasStage = true; done(); }, { role: "client" }),
+      ]);
     } catch (e: any) {
       setError(e.message || "Could not load stage");
     } finally {
