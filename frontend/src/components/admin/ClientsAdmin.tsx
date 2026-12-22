@@ -184,7 +184,7 @@ export function ClientsAdmin() {
         });
         showToast("Client updated");
       } else {
-        body.password = form.password || "ChangeMe123!";
+        body.password = form.password; // blank: the server generates one and emails it
         await apiFetch("/api/supervisor/clients/", {
           method: "POST",
           body: JSON.stringify(body),
@@ -440,7 +440,7 @@ export function ClientsAdmin() {
               type="password"
               value={form.password}
               onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
-              placeholder={editing ? "••••••••" : "Default: ChangeMe123!"}
+              placeholder={editing ? "••••••••" : "Blank: auto-generated and emailed"}
             />
           </label>
           <label className="block text-sm">
