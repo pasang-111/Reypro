@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, cn, formatMoney, apiFetchAll } from "@/lib/api";
+import { apiFetch, cn, formatMoney, apiFetchAll, swrFetch, peekCache } from "@/lib/api";
 import { PHASE_LABELS, PHASE_ORDER, type SelectionPhase } from "@/lib/types";
 import { STAGE_LABELS, type ProjectStageKey } from "@/lib/stages";
 import { Badge, Button, EmptyState } from "@/components/ui/primitives";
@@ -91,22 +91,23 @@ export default function ClientDetailPage() {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    const clientPath = `/api/supervisor/clients/${clientId}/`;
+    if (!peekCache(clientPath, "staff")) setLoading(true);
     setError(null);
     try {
-      const [c, allProjects] = await Promise.all([
-        apiFetch<ClientDetail>(`/api/supervisor/clients/${clientId}/`),
-        apiFetchAll<ProjectSummary[] | { results: ProjectSummary[] }>(
-          `/api/supervisor/projects/?client=${clientId}`
-        ).catch(() => []),
+      await Promise.all([
+        swrFetch<ClientDetail>(clientPath, (c) => { setClient(c); setLoading(false); }, { role: "staff" }),
+        swrFetch<ProjectSummary[] | { results: ProjectSummary[] }>(
+          `/api/supervisor/projects/?client=${clientId}`,
+          (all) => {
+            const list = Array.isArray(all) ? all : all.results || [];
+            const mine = list.filter((p: ProjectSummary) => Number(p.client) === clientId);
+            setProjects(mine);
+            if (mine.length) setActiveProjectId(mine[0].id);
+          },
+          { role: "staff", all: true }
+        ).catch(() => {}),
       ]);
-      setClient(c);
-      const list = Array.isArray(allProjects) ? allProjects : (allProjects as any).results || [];
-      const projectsForClient = list.filter((p: ProjectSummary) => Number(p.client) === clientId);
-      setProjects(projectsForClient);
-      if (projectsForClient.length) {
-        setActiveProjectId(projectsForClient[0].id);
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load client");
     } finally {
