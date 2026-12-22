@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { imagesForFinish, type FinishOption, type ProductCardData } from "@/components/selections/ProductCard";
-import { cn, formatMoney } from "@/lib/api";
+import { cn, formatMoney, mediaUrl } from "@/lib/api";
+import type { ThumbWidth } from "@/lib/api";
 
 /** What one colour costs this client. SOF colours are always included. */
 export function finishInfo(p: ProductCardData, colour: string, sofFree: boolean) {
@@ -107,7 +108,7 @@ export function ColourOptions({
             >
               <span
                 className="h-10 w-10 shrink-0 rounded-lg border border-stone-200 bg-stone-100 bg-cover bg-center"
-                style={photo ? { backgroundImage: `url("${photo}")` } : f.swatch ? { background: f.swatch } : undefined}
+                style={photo ? { backgroundImage: `url("${mediaUrl(photo, 160)}")` } : f.swatch ? { background: f.swatch } : undefined}
               />
               <span className="min-w-0">
                 <span className="line-clamp-2 text-xs font-bold leading-tight text-stone-900">{f.name}</span>
@@ -149,7 +150,7 @@ export function ChoiceActions({ p, colour, ...c }: ChoiceProps & { p: ProductCar
   const unavailable = finishInfo(p, colour, c.sofFree).state === "unavailable";
   const current = c.selected && (!c.savedColour || c.savedColour === colour);
   const label = c.loading
-    ? "Saving…"
+    ? (c.selected ? "Selected ✓" : "Saving…")
     : c.approved
       ? "Approved"
       : current
@@ -174,7 +175,7 @@ export function ChoiceActions({ p, colour, ...c }: ChoiceProps & { p: ProductCar
       >
         {unavailable && !c.selected ? "Not available" : label}
       </button>
-      {c.selected && !c.approved && !c.locked && (
+      {c.selected && !c.approved && !c.locked && !c.loading && (
         <div className="flex items-center justify-between text-sm">
           <div className="flex items-center gap-1">
             <span className="mr-1 text-xs text-stone-500">Qty</span>
@@ -189,13 +190,14 @@ export function ChoiceActions({ p, colour, ...c }: ChoiceProps & { p: ProductCar
   );
 }
 
-function Photo({ url, alt }: { url?: string; alt: string }) {
+/** `width` asks the API for a small cached WebP instead of the multi-MB original. */
+function Photo({ url, alt, width = 480 }: { url?: string; alt: string; width?: ThumbWidth }) {
   const [broken, setBroken] = useState(false);
   useEffect(() => setBroken(false), [url]);
   if (!url || broken)
     return <span className="flex h-full w-full items-center justify-center text-xs text-stone-400">Photo coming soon</span>;
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={url} alt={alt} loading="lazy" onError={() => setBroken(true)} className="h-full w-full object-cover" />;
+  return <img src={mediaUrl(url, width)} alt={alt} loading="lazy" decoding="async" onError={() => setBroken(true)} className="h-full w-full object-cover" />;
 }
 
 export function MarketCard({ p, onOpen, ...c }: ChoiceProps & { p: ProductCardData; onOpen: (colour: string) => void }) {
@@ -247,13 +249,13 @@ export function ProductDetail({
         <button type="button" onClick={onClose} aria-label="Close" className="absolute right-3 top-3 z-10 h-9 w-9 rounded-full bg-white shadow">✕</button>
         <div className="bg-stone-100">
           <div className="relative aspect-[4/3]">
-            <Photo url={photos[idx] || photos[0]} alt={`${p.name} ${colour}`} />
+            <Photo url={photos[idx] || photos[0]} alt={`${p.name} ${colour}`} width={1200} />
           </div>
           {photos.length > 1 && (
             <div className="flex gap-2 overflow-x-auto p-3">
               {photos.map((url, i) => (
                 <button key={url} type="button" aria-label={`Photo ${i + 1}`} onClick={() => setIdx(i)} className={cn("h-14 w-14 shrink-0 overflow-hidden rounded-lg border-2", i === idx ? "border-stone-900" : "border-transparent")}>
-                  <Photo url={url} alt="" />
+                  <Photo url={url} alt="" width={160} />
                 </button>
               ))}
             </div>
