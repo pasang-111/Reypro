@@ -237,7 +237,9 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     window.setTimeout(() => setToast(null), ms);
   }
 
-   const writes = useRef(0);
+  const writes = useRef(0);
+  const syncTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(syncTimer.current), []);
   const load = useCallback(async (silent = false) => {
     // Ask for the SAME project the bag is showing, so "add" and "bag" can never disagree.
     const pinned = getActiveProjectId();
@@ -446,7 +448,15 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       (p.finishOptions?.length === 1 ? p.finishOptions[0] : undefined);
     const priced = phasePricingMode(phase) !== "none";
     writes.current++;
+    window.clearTimeout(syncTimer.current);
     setAdding(p.cardKey || String(pid));
+    // Show the choice as selected straight away; rolled back below if the server refuses it
+    setSelectionMeta((m) => {
+      const next = { ...m };
+      if (slot && prevChosen[slot]) delete next[prevChosen[slot]];
+      next[pid] = { selectionId: 0, quantity: 1, colour };
+      return next;
+    });
     try {
       const res = await apiFetch<any>(`/api/client/projects/${projectId}/cart/add/`, {
         method: "POST",
@@ -477,13 +487,15 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         return next;
       });
       cartChanged(res?.cart);
-      load(true); // background sync: no skeletons
+      // The response already holds the result, so re-download the catalogue only once picking pauses
+      syncTimer.current = window.setTimeout(() => load(true), 4000);
     } catch (e) {
       console.error(e);
       setChosen(prevChosen);
       setLooseIds(prevLoose);
       setSelectionMeta(prevMeta);
       notify(e instanceof Error ? e.message : "Could not save your selection", 4200);
+      load(true); // make sure the screen matches what is really saved
     } finally {
       setAdding(null);
     }
