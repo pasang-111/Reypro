@@ -71,9 +71,9 @@ export default function AdminProjectsPage() {
         swrFetch<any>("/api/supervisor/projects/", (d) => {
           setProjects(list(d));
           setLoading(false);
-        }).catch(() => setProjects([])),
+        }, { all: true }).catch(() => setProjects([])),
         swrFetch<any>("/api/supervisor/brands/", (d) => setBrands(list(d))).catch(() => {}),
-        swrFetch<any>("/api/supervisor/clients/?is_active=true", (d) => setClients(list(d))).catch(() => {}),
+        swrFetch<any>("/api/supervisor/clients/?is_active=true", (d) => setClients(list(d)), { all: true }).catch(() => {}),
       ]);
     } finally {
       setLoading(false);

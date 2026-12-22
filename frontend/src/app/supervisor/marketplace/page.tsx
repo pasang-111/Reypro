@@ -53,35 +53,13 @@ export default function MarketplaceHubPage() {
             }
           }
         }
-        const productCounts = await Promise.all(
-          SELECTION_PHASES.map(async (p) => {
-            try {
-              const rows = await apiFetch<any[]>(
-                `/api/client/catalog-products/?phase=${p}&project=${id}`
-              );
-              return Array.isArray(rows) ? rows.length : 0;
-            } catch (e) {
-              console.error(e);
-              return 0;
-            }
-          })
+        // The database does the counting; no need to download both catalogues for two numbers
+        const nextCounts = await apiFetch<Counts>(`/api/client/catalog-counts/?project=${id}`).catch(
+          () => null
         );
-        let selectedCounts = [0, 0, 0];
-        try {
-          const sels = await apiFetch<any[]>(`/api/client/projects/${id}/selections/`);
-          const arr = Array.isArray(sels) ? sels : [];
-          selectedCounts = SELECTION_PHASES.map(
-            (p) => arr.filter((s) => (s.phase || "") === p).length
-          );
-        } catch (e) {
-          console.error(e);
-        }
         if (cancelled) return;
         setAccess(accessRows);
-        setCounts({
-          sof: { products: productCounts[0], selected: selectedCounts[0] },
-          internal: { products: productCounts[1], selected: selectedCounts[1] },
-        });
+        if (nextCounts) setCounts(nextCounts);
       } catch (e) {
         console.error(e);
         if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load");

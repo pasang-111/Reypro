@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { OfficePage, Card, Badge, EmptyHint } from "@/components/office/OfficePage";
-import { apiFetch, formatMoney } from "@/lib/api";
+import { apiFetch, formatMoney, apiFetchAll } from "@/lib/api";
 
 type Project = {
   id: number;
@@ -37,12 +37,16 @@ export default function ProjectWorkspacePage() {
   const load = useCallback(async () => {
     setErr("");
     try {
-      const p = await apiFetch<Project>(`/api/supervisor/projects/${id}/`);
-      setProject(p);
-      const [pkgs, tpls, cons, status, workflow, varn] = await Promise.all([
-        apiFetch<any>("/api/office/packages/").catch(() => []),
-        apiFetch<any>("/api/office/workflows/?status=published").catch(() => []),
-        apiFetch<any>(`/api/office/contracts/?project=${id}`).catch(() => []),
+      // Ask for everything at once; the header still paints as soon as the project arrives
+      const projectP = apiFetch<Project>(`/api/supervisor/projects/${id}/`).then((p) => {
+        setProject(p);
+        return p;
+      });
+      const [, pkgs, tpls, cons, status, workflow, varn] = await Promise.all([
+        projectP,
+        apiFetchAll<any>("/api/office/packages/").catch(() => []),
+        apiFetchAll<any>("/api/office/workflows/?status=published").catch(() => []),
+        apiFetchAll<any>(`/api/office/contracts/?project=${id}`).catch(() => []),
         apiFetch<any>(`/api/office/projects/${id}/contract-status/`).catch(() => null),
         apiFetch<any>(`/api/office/projects/${id}/workflow/`).catch(() => null),
         apiFetch<any>(`/api/office/projects/${id}/variation/`).catch(() => null),
@@ -69,7 +73,7 @@ export default function ProjectWorkspacePage() {
     setErr("");
     try {
       // Calculate next version so we never hit unique(project, version)
-      const existing = await apiFetch<any>(`/api/office/contracts/?project=${id}`);
+      const existing = await apiFetchAll<any>(`/api/office/contracts/?project=${id}`);
       const list = Array.isArray(existing) ? existing : existing.results || [];
       const nextVersion =
         Math.max(0, ...list.map((c: any) => Number(c.version) || 0)) + 1;

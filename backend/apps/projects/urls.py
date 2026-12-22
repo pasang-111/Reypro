@@ -16,6 +16,7 @@ from .client_views import (
     ClientSubmitStageView,
     ClientStageDetailView,
     ClientCatalogProductsView,
+    ClientCatalogCountsView,
     ClientMarketplaceBootstrapView,
     ClientHomeBootstrapView,
     ClientSelectionCategoriesView,
@@ -50,6 +51,7 @@ urlpatterns = [
     ),
     # Step-by-step selection phases
     path("catalog-products/", ClientCatalogProductsView.as_view(), name="client-catalog-products"),
+    path("catalog-counts/", ClientCatalogCountsView.as_view(), name="client-catalog-counts"),
     path(
         "selection-categories/",
         ClientSelectionCategoriesView.as_view(),

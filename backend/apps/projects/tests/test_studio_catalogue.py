@@ -87,3 +87,11 @@ class StudioCatalogueTests(TestCase):
             {"catalog_product": p.id, "name": p.name, "phase": "internal", "colour": "Sparkly Pink", "unit_price": 1},
         ]}, format="json")
         self.assertEqual(bad.status_code, 400)
+
+    def test_catalog_counts_for_marketplace_hub(self):
+        api = APIClient()
+        api.force_authenticate(self.project.client)
+        res = api.get(f"/api/client/catalog-counts/?project={self.project.id}")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["internal"], {"products": 30, "selected": 0})
+        self.assertEqual(res.data["sof"], {"products": 0, "selected": 0})

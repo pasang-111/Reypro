@@ -5,10 +5,12 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { SelectionPicker } from "@/components/selections/SelectionPicker";
-import { apiFetch, cn } from "@/lib/api";
+import { apiFetch, apiFetchCached, cn } from "@/lib/api";
 import {
   phaseAccessFromRows,
   phaseAccessState,
+  getActiveProjectId,
+  pickProject,
   type PhaseAccessRow,
   STAGE_STATUS_LABELS,
   type ApprovalStageLike,
@@ -58,21 +60,27 @@ export default function ClientSelectionPhasePage() {
     setLoading(true);
     setError(null);
     try {
-      const list = await apiFetch<ProjectSummary[]>("/api/client/projects/");
-      if (!list?.length) {
+      const fetchFor = (id: number) =>
+        Promise.all([
+          apiFetch<ProjectDetail>(`/api/client/projects/${id}/?light=1`),
+          apiFetch<PhaseAccessRow[] | { results: PhaseAccessRow[] }>(
+            `/api/client/projects/${id}/phase-access/`
+          ).catch(() => null), // fall back to local rules
+        ]);
+      // Returning clients: don't wait for the project list before asking for the project
+      const pinned = getActiveProjectId();
+      const listP = apiFetchCached<ProjectSummary[]>("/api/client/projects/", { ttlMs: 60_000 });
+      const early = pinned ? fetchFor(pinned) : null;
+      early?.catch(() => {}); // a stale pinned id is handled below
+
+      const chosen = pickProject<ProjectSummary>(await listP);
+      if (!chosen) {
         setProject(null);
         return;
       }
-      const detail = await apiFetch<ProjectDetail>(`/api/client/projects/${list[0].id}/`);
+      const [detail, rows] = await (early && chosen.id === pinned ? early : fetchFor(chosen.id));
+      if (rows) setAccessRows(Array.isArray(rows) ? rows : rows.results || []);
       setProject(detail);
-      try {
-        const rows = await apiFetch<PhaseAccessRow[] | { results: PhaseAccessRow[] }>(
-          `/api/client/projects/${list[0].id}/phase-access/`
-        );
-        setAccessRows(Array.isArray(rows) ? rows : rows?.results || []);
-      } catch {
-        /* fall back to local rules */
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load project");
       setProject(null);

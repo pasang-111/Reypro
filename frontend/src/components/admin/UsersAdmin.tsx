@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { apiFetch, cn, peekCache, storeCache } from "@/lib/api";
+import { apiFetch, cn, peekCache, storeCache, apiFetchAll } from "@/lib/api";
 import { Badge, Button, EmptyState, Input, Modal, Select } from "@/components/ui/primitives";
 
 type UserRow = {
@@ -86,7 +86,7 @@ export function UsersAdmin() {
       setLoading(false);
     }
     try {
-      const data = await apiFetch<UserRow[] | { results: UserRow[] }>(
+      const data = await apiFetchAll<UserRow[] | { results: UserRow[] }>(
         "/api/supervisor/users/"
       );
       setUsers(Array.isArray(data) ? data : data?.results || []);

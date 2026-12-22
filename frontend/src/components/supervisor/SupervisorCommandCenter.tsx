@@ -76,7 +76,7 @@ export function SupervisorCommandCenter() {
         swrFetch<any>(pPath, (d) => {
           setProjects(listOf(d));
           setLoading(false);
-        }).catch(() => {}),
+        }, { all: true }).catch(() => {}),
         // ONE brands request feeds both the theme switcher and the create form (was fetched twice)
         swrFetch<any>("/api/supervisor/brands/", (d) => {
           const brands = listOf(d);

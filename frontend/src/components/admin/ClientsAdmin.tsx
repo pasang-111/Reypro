@@ -6,7 +6,7 @@
  */
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { apiFetch, cn, peekCache, storeCache } from "@/lib/api";
+import { apiFetch, cn, peekCache, storeCache, apiFetchAll } from "@/lib/api";
 import { Badge, Button, EmptyState, Input, Modal } from "@/components/ui/primitives";
 
 type ClientRow = {
@@ -92,7 +92,7 @@ export function ClientsAdmin() {
     if (cB) setBrands(Array.isArray(cB) ? cB : (cB as any).results || []);
     try {
       const [clientData, brandData] = await Promise.all([
-        apiFetch<ClientRow[] | { results: ClientRow[] }>("/api/supervisor/clients/"),
+        apiFetchAll<ClientRow[] | { results: ClientRow[] }>("/api/supervisor/clients/"),
         apiFetch<BrandOption[] | { results: BrandOption[] }>("/api/supervisor/brands/").catch(
           () => []
         ),

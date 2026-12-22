@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, formatMoney, cn } from "@/lib/api";
+import { apiFetch, formatMoney, cn, apiFetchAll } from "@/lib/api";
 import type { ProjectSummary } from "@/lib/types";
 import { Badge, Button, EmptyState, Input, Modal, Select, Textarea } from "@/components/ui/primitives";
 
@@ -67,18 +67,17 @@ export default function AdminProjectsPage() {
   const load = useCallback(async () => {
     if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
     try {
-      const [pData, bData, cData] = await Promise.all([
-        apiFetch<ProjectSummary[] | { results: ProjectSummary[] }>("/api/supervisor/projects/").catch(
-          () => []
-        ),
-        apiFetch<BrandOpt[] | { results: BrandOpt[] }>("/api/supervisor/brands/").catch(() => []),
-        apiFetch<ClientOpt[] | { results: ClientOpt[] }>("/api/supervisor/clients/?is_active=true").catch(
-          () => []
-        ),
-      ]);
+      // Brands and clients only fill the create/edit form, so the list doesn't wait for them
+      apiFetch<BrandOpt[] | { results: BrandOpt[] }>("/api/supervisor/brands/")
+        .then((d) => setBrands(Array.isArray(d) ? d : d.results || []))
+        .catch(() => {});
+      apiFetchAll<ClientOpt[] | { results: ClientOpt[] }>("/api/supervisor/clients/?is_active=true")
+        .then((d) => setClients(Array.isArray(d) ? d : d.results || []))
+        .catch(() => {});
+      const pData = await apiFetchAll<ProjectSummary[] | { results: ProjectSummary[] }>(
+        "/api/supervisor/projects/"
+      ).catch(() => []);
       setProjects(Array.isArray(pData) ? pData : (pData as any).results || []);
-      setBrands(Array.isArray(bData) ? bData : (bData as any).results || []);
-      setClients(Array.isArray(cData) ? cData : (cData as any).results || []);
     } catch {
       if (!loadedOnce.current) setProjects([]);
     } finally {

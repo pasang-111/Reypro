@@ -2,6 +2,7 @@
 M6 Variation workflow: consolidated variation, statuses, sign/countersign, snapshots.
 """
 from __future__ import annotations
+from apps.projects.pricing import with_pricing_memo
 
 from decimal import Decimal
 from django.db import transaction
@@ -33,6 +34,7 @@ class ProjectVariationView(APIView):
     """
     permission_classes = [permissions.IsAuthenticated]
 
+    @with_pricing_memo
     def get(self, request, pk):
         project = _get_project(request.user, pk)
         if not project:

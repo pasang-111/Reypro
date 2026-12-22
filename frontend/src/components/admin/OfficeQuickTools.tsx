@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { apiFetch, unwrap } from "@/lib/api";
+import { apiFetch, unwrap, apiFetchAll } from "@/lib/api";
 
 const box = "mb-4 flex flex-wrap items-center gap-2 rounded-xl border bg-white p-3 text-sm";
 const input = "rounded border px-2 py-1";
@@ -57,7 +57,7 @@ export function QuickProduct({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     apiFetch("/api/supervisor/selection-categories/").then((d) => setCats(unwrap(d))).catch((e) => setMsg(e.message));
-    apiFetch("/api/office/packages/").then((d) => setPkgs(unwrap(d))).catch((e) => setMsg(e.message));
+    apiFetchAll("/api/office/packages/").then((d) => setPkgs(unwrap(d))).catch((e) => setMsg(e.message));
   }, []);
   async function create() {
     const c = cats.find((x) => String(x.id) === f.cat);

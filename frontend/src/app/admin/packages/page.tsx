@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { OfficePage, Card, Badge, EmptyHint } from "@/components/office/OfficePage";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiFetchAll } from "@/lib/api";
 
 type Pkg = { id: number; code: string; name: string; description: string; theme_color: string; sort_order: number; is_active: boolean };
 
@@ -14,7 +14,7 @@ export default function PackagesPage() {
   const [color, setColor] = useState("#6B7280");
 
   function load() {
-    apiFetch<any>("/api/office/packages/")
+    apiFetchAll<any>("/api/office/packages/")
       .then((d) => setRows(Array.isArray(d) ? d : d.results || []))
       .catch((e) => setError(String(e.message || e)));
   }

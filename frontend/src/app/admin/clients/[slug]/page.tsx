@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, cn, formatMoney } from "@/lib/api";
+import { apiFetch, cn, formatMoney, apiFetchAll } from "@/lib/api";
 import { PHASE_LABELS, PHASE_ORDER, type SelectionPhase } from "@/lib/types";
 import { STAGE_LABELS, type ProjectStageKey } from "@/lib/stages";
 import { Badge, Button, EmptyState } from "@/components/ui/primitives";
@@ -96,21 +96,13 @@ export default function ClientDetailPage() {
     try {
       const [c, allProjects] = await Promise.all([
         apiFetch<ClientDetail>(`/api/supervisor/clients/${clientId}/`),
-        apiFetch<ProjectSummary[] | { results: ProjectSummary[] }>("/api/supervisor/projects/").catch(() => []),
+        apiFetchAll<ProjectSummary[] | { results: ProjectSummary[] }>(
+          `/api/supervisor/projects/?client=${clientId}`
+        ).catch(() => []),
       ]);
       setClient(c);
       const list = Array.isArray(allProjects) ? allProjects : (allProjects as any).results || [];
-      const mine = list.filter(
-        (p: ProjectSummary) =>
-          p.client === clientId ||
-          (p.client_name &&
-            c &&
-            `${c.first_name || ""} ${c.last_name || ""}`.trim() &&
-            p.client_name.toLowerCase().includes(String(c.first_name || "").toLowerCase()))
-      );
-      // Prefer explicit client FK match; else show all and let staff pick
-      const linked = list.filter((p: ProjectSummary) => Number(p.client) === clientId);
-      const projectsForClient = linked.length ? linked : mine.length ? mine : [];
+      const projectsForClient = list.filter((p: ProjectSummary) => Number(p.client) === clientId);
       setProjects(projectsForClient);
       if (projectsForClient.length) {
         setActiveProjectId(projectsForClient[0].id);

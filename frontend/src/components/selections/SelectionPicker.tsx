@@ -11,7 +11,7 @@
  * Same props and same API calls as before — only the experience changed.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch, unwrap, formatMoney, mediaUrl, cn } from "@/lib/api";
+import { apiFetch, unwrap, formatMoney, mediaUrl, cn, peekCache, storeCache } from "@/lib/api";
 import type { CatalogProduct, SelectionItem, SelectionPhase } from "@/lib/types";
 import { PHASE_LABELS } from "@/lib/types";
 import { phasePricingMode, normalizePhase } from "@/lib/stages";
@@ -251,13 +251,32 @@ export function SelectionPicker({
       const selPath = staffMode
         ? `/api/supervisor/projects/${projectId}/selections/?phase=${phase}`
         : `/api/client/projects/${projectId}/selections/?phase=${phase}`;
-      const [prods, sels] = await Promise.all([
-        onlySelections ? Promise.resolve(null) : apiFetch<any>(catPath),
-        apiFetch<any>(selPath),
-      ]);
+      // Reuse the last catalogue for this project + phase so reopening the studio doesn't wait for
+      // hundreds of products again. Selections are always read fresh.
+      const role = staffMode ? "staff" : "client";
+      const cached = onlySelections ? undefined : peekCache<any>(catPath, role);
+      const catalogP = onlySelections
+        ? null
+        : apiFetch<any>(catPath).then((fresh) => {
+            storeCache(catPath, role, fresh);
+            return fresh;
+          });
+      let freshArrived = false;
+      // Once painted from the cache, swap in the fresh catalogue when it arrives
+      if (cached) {
+        catalogP
+          ?.then((fresh) => {
+            const list = unwrap<CatalogProduct>(fresh);
+            freshArrived = true;
+            productsRef.current = list;
+            setProducts(list);
+          })
+          .catch(() => {});
+      }
+      const [prods, sels] = await Promise.all([cached ?? catalogP, apiFetch<any>(selPath)]);
       const productList = prods ? unwrap<CatalogProduct>(prods) : productsRef.current;
       const selList = unwrap<SelectionItem>(sels);
-      if (prods) {
+      if (prods && !freshArrived) {
         productsRef.current = productList;
         setProducts(productList);
       }

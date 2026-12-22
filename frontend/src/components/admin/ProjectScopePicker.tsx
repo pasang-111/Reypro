@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { apiFetch, cn } from "@/lib/api";
+import { apiFetch, cn, apiFetchAll } from "@/lib/api";
 
 type P = { id: number; title: string; client_name?: string; lot_number?: string };
 
@@ -29,7 +29,7 @@ export function ProjectScopePicker({
   useEffect(() => {
     if (cache) return;
     let cancelled = false;
-    apiFetch<P[] | { results: P[] }>("/api/supervisor/projects/")
+    apiFetchAll<P[] | { results: P[] }>("/api/supervisor/projects/")
       .then((d) => {
         const list = Array.isArray(d) ? d : d.results || [];
         cache = list;

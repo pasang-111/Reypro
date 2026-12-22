@@ -440,7 +440,8 @@ class ReyproProjectListSerializer(serializers.ModelSerializer):
         return obj.site_supervisor.get_full_name() or obj.site_supervisor.email
 
     def get_pending_approvals(self, obj):
-        return obj.approval_stages.filter(status__in=["submitted", "under_review"]).count()
+        # .all() uses the prefetched stages, so a list of projects costs no extra query per row
+        return sum(1 for s in obj.approval_stages.all() if s.status in ("submitted", "under_review"))
 
     def get_stage_index(self, obj):
         try:

@@ -141,6 +141,24 @@ export async function apiFetch<T = any>(path: string, options: ApiOptions = {}):
 }
 
 /**
+ * Every row of a paginated list. The API returns 25 by default, which silently hid older records
+ * from search boxes and dropdowns. Pages after the first are requested together.
+ */
+export async function apiFetchAll<T = any>(path: string, options: ApiOptions = {}): Promise<T> {
+  const url = `${path}${path.includes("?") ? "&" : "?"}page_size=200`;
+  const first = await apiFetch<any>(url, options);
+  if (Array.isArray(first) || !Array.isArray(first?.results)) return first as T;
+  const size = first.results.length;
+  if (!first.next || !size) return first.results as T;
+  const rest = await Promise.all(
+    Array.from({ length: Math.ceil(first.count / size) - 1 }, (_, i) =>
+      apiFetch<any>(`${url}&page=${i + 2}`, options)
+    )
+  );
+  return first.results.concat(...rest.map((r) => r.results)) as T;
+}
+
+/**
  * Short-lived client cache for data that rarely changes but is requested on EVERY page
  * (current user, brands, ...). The shells remount on each navigation; without this each
  * click re-downloaded them before the page could start loading its own data.
@@ -219,12 +237,12 @@ export function storeCache(path: string, role: AuthRole, data: any) {
 export async function swrFetch<T = any>(
   path: string,
   onData: (data: T) => void,
-  opts: { role?: AuthRole } = {}
+  opts: { role?: AuthRole; all?: boolean } = {}
 ): Promise<void> {
   const role: AuthRole = opts.role ?? roleForPath();
   const cached = peekCache<T>(path, role);
   if (cached !== undefined) onData(cached);
-  const fresh = await apiFetch<T>(path, { role });
+  const fresh = await (opts.all ? apiFetchAll<T> : apiFetch<T>)(path, { role });
   storeCache(path, role, fresh);
   onData(fresh);
 }

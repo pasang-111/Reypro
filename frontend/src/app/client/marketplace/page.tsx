@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { apiFetch, apiFetchCached, peekCache, storeCache } from "@/lib/api";
+import { apiFetch, apiFetchCached } from "@/lib/api";
 import {
   SELECTION_PHASES,
   SELECTION_PHASE_META,
@@ -29,80 +29,38 @@ export default function MarketplaceHubPage() {
 
   useEffect(() => {
     let cancelled = false;
+    const fetchFor = (id: number) => {
+      const accessP = apiFetch<Access[]>(`/api/client/projects/${id}/phase-access/`).catch(() =>
+        SELECTION_PHASES.map((ph) => ({ phase: ph, state: "open" }))
+      );
+      // The counts only decorate the cards, so the page never waits for them
+      const countsP = apiFetch<Counts>(`/api/client/catalog-counts/?project=${id}`).catch(() => null);
+      return { accessP, countsP };
+    };
     (async () => {
       setError(null);
       try {
         const pinned = getActiveProjectId();
-        // Parallel bootstrap: projects + (if pinned) access/selections/catalog counts
         const listP = apiFetchCached<ProjectSummary[] | { results: ProjectSummary[] }>(
           "/api/client/projects/",
           { ttlMs: 60_000 }
         );
-        const accessP = pinned
-          ? apiFetch<Access[]>(`/api/client/projects/${pinned}/phase-access/`).catch(() => null)
-          : Promise.resolve(null);
-        const selsP = pinned
-          ? apiFetch<any[]>(`/api/client/projects/${pinned}/selections/`).catch(() => null)
-          : Promise.resolve(null);
-        const catalogP = Promise.all(
-          SELECTION_PHASES.map(async (ph) => {
-            const path = `/api/client/catalog-products/?phase=${ph}`;
-            const cached = peekCache<any[]>(path);
-            if (cached) return Array.isArray(cached) ? cached.length : 0;
-            try {
-              const rows = await apiFetch<any[]>(path);
-              storeCache(path, "client", rows);
-              return Array.isArray(rows) ? rows.length : 0;
-            } catch {
-              return 0;
-            }
-          })
-        );
+        const early = pinned ? fetchFor(pinned) : null;
 
-        const [list, accessEarly, selsEarly, productCounts] = await Promise.all([
-          listP, accessP, selsP, catalogP,
-        ]);
-        if (cancelled) return;
-
+        const list = await listP;
         const projects = Array.isArray(list) ? list : list.results || [];
         if (!projects.length) {
-          setError("No project linked to your account.");
+          if (!cancelled) setError("No project linked to your account.");
           return;
         }
-        const chosen = pickProject(projects) || projects[0];
-        const id = chosen.id;
+        const id = (pickProject(projects) || projects[0]).id;
+        const { accessP, countsP } = early && id === pinned ? early : fetchFor(id);
 
-        let accessRows: Access[] =
-          pinned && pinned === id && accessEarly
-            ? accessEarly
-            : [];
-        if (!accessRows.length) {
-          try {
-            accessRows = await apiFetch<Access[]>(`/api/client/projects/${id}/phase-access/`);
-          } catch {
-            accessRows = SELECTION_PHASES.map((ph) => ({ phase: ph, state: "open" }));
-          }
-        }
-
-        let arr: any[] = [];
-        if (pinned && pinned === id && selsEarly) {
-          arr = Array.isArray(selsEarly) ? selsEarly : [];
-        } else {
-          try {
-            const sels = await apiFetch<any[]>(`/api/client/projects/${id}/selections/`);
-            arr = Array.isArray(sels) ? sels : [];
-          } catch { /* ignore */ }
-        }
-        const selectedCounts = SELECTION_PHASES.map(
-          (ph) => arr.filter((s) => (s.phase || "") === ph).length
-        );
-
-        if (cancelled) return;
-        setAccess(accessRows);
-        setCounts({
-          sof: { products: productCounts[0], selected: selectedCounts[0] },
-          internal: { products: productCounts[1], selected: selectedCounts[1] },
+        countsP.then((c) => {
+          if (!cancelled && c) setCounts(c);
         });
+        const rows = await accessP;
+        if (!cancelled) setAccess(rows);
       } catch (e) {
         console.error(e);
         if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load");
@@ -139,7 +97,7 @@ export default function MarketplaceHubPage() {
                 <h2 className="font-display text-2xl font-bold text-stone-900">{COPY[p].title}</h2>
                 <p className="mt-1 text-sm text-stone-600">{COPY[p].text}</p>
                 <p className="mt-6 text-sm text-stone-500">
-                  {c?.selected ?? 0} chosen, {c?.products ?? 0} products to browse
+                  {c ? `${c.selected} chosen, ${c.products} products to browse` : "\u00a0"}
                 </p>
                 <p className={`mt-3 text-sm font-bold ${locked ? "text-stone-500" : "text-emerald-700"}`}>
                   {locked ? a?.reason || "Opens after the previous stage is approved" : c?.selected ? "Continue choosing ›" : "Start choosing ›"}

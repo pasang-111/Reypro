@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, formatMoney, unwrap, peekCache, storeCache } from "@/lib/api";
+import { apiFetch, formatMoney, unwrap, peekCache, storeCache, apiFetchAll } from "@/lib/api";
 import { Button, Modal } from "@/components/ui/primitives";
 
 type Avail = "included" | "upgrade" | "unavailable";
@@ -96,7 +96,7 @@ export default function ColoursAdminPage() {
       setLoading(false);
     }
     try {
-      const data = await apiFetch(PATH);
+      const data = await apiFetchAll(PATH);
       setGroups(unwrap<Group>(data));
       storeCache(PATH, "staff", data);
       setError("");

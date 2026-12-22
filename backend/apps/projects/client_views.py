@@ -67,7 +67,7 @@ class ClientSerializer(serializers.ModelSerializer):
         profile = getattr(obj, "profile", None)
         if not profile:
             return []
-        return list(profile.brands.values_list("name", flat=True))
+        return [b.name for b in profile.brands.all()]  # prefetched
 
     def validate_email(self, value):
         value = (value or "").strip().lower()
@@ -249,7 +249,7 @@ class ClientMyProjectsView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        qs = _client_projects_qs(request.user).order_by("-updated_at")
+        qs = _client_projects_qs(request.user).prefetch_related("approval_stages").order_by("-updated_at")
         data = ReyproProjectListSerializer(qs, many=True, context={"request": request}).data
         return Response(data)
 
@@ -310,7 +310,7 @@ class ClientHomeBootstrapView(APIView):
         if hit is not None:
             return Response(hit)
 
-        qs = _client_projects_qs(request.user).order_by("-updated_at")
+        qs = _client_projects_qs(request.user).prefetch_related("approval_stages").order_by("-updated_at")
         projects = list(qs[:20])
         context = {"request": request}
         project_list = ReyproProjectListSerializer(projects, many=True, context=context).data
@@ -802,6 +802,42 @@ class ClientCatalogProductsView(APIView):
         # Browser can reuse for 60s; still authenticated so private
         resp["Cache-Control"] = "private, max-age=60"
         return resp
+
+
+class ClientCatalogCountsView(APIView):
+    """GET /api/client/catalog-counts/?project=<id> - numbers for the Marketplace hub cards.
+
+    Counts in the database instead of making the page download and price both catalogues.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.projects.phase_utils import phase_filter_values
+
+        project, brand_id, err = _scope_from_request(request)
+        if err:
+            return err
+        if project is None:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        products = CatalogProduct.objects.filter(is_active=True)
+        if brand_id:
+            products = products.filter(Q(brand_id=brand_id) | Q(brand__isnull=True))
+        products = _products_for_project(products, project)
+
+        payload = {}
+        for phase in ("sof", "internal"):
+            values = phase_filter_values(phase)
+            payload[phase] = {
+                "products": products.filter(
+                    Q(phase__in=values)
+                    | Q(selection_category__phase__in=values)
+                    | Q(subcategory__phase__in=values)
+                ).distinct().count(),
+                "selected": project.selection_items.filter(phase__in=values).count(),
+            }
+        return Response(payload)
 
 
 class ClientMarketplaceBootstrapView(APIView):
@@ -1642,6 +1678,7 @@ class ClientVariationSummaryView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @with_pricing_memo
     def get(self, request, pk):
         project = _get_client_project(request.user, pk)
         if not project:
@@ -1682,6 +1719,7 @@ class ClientProjectChecklistView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @with_pricing_memo
     def get(self, request, pk):
         project = _get_client_project(request.user, pk)
         if not project:

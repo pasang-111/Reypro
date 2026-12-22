@@ -35,7 +35,7 @@ export default function WorkflowsPage() {
   const [phasePricing, setPhasePricing] = useState<"none" | "package_priced">("none");
 
   function load() {
-    fetch(`${API}/api/office/workflows/`, { headers: authHeaders() })
+    fetch(`${API}/api/office/workflows/?page_size=200`, { headers: authHeaders() })
       .then(async (r) => {
         if (!r.ok) throw new Error(await r.text());
         return r.json();

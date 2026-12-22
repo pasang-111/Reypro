@@ -196,7 +196,7 @@ export function SelectionStudio({
       const list = Array.isArray(data) ? data : data.results || [];
       setProjects(list);
       setProjectId((cur) => cur ?? (list.length ? list[0].id : cur));
-    }).catch(() => setProjects([]));
+    }, { all: true }).catch(() => setProjects([]));
   }, []);
 
   const reqId = useRef(0);

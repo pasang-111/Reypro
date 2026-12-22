@@ -74,8 +74,8 @@ async function warmLandingCache(slot: AuthRole, access: string) {
     );
     jobs.push(
       (async () => {
-        const recent = await get("/api/supervisor/projects/?ordering=-updated_at&limit=8");
-        storeCache("/api/supervisor/projects/?ordering=-updated_at&limit=8", "staff", recent);
+        const recent = await get("/api/supervisor/projects/?ordering=-updated_at&page_size=8");
+        storeCache("/api/supervisor/projects/?ordering=-updated_at&page_size=8", "staff", recent);
       })()
     );
   }

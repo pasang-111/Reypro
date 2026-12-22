@@ -54,6 +54,22 @@ class ReportsView(APIView):
 
     def get(self, request):
         kind = request.query_params.get("kind", "overview")
+        if kind == "selection_integrity":
+            # One query for the Integrity page, which otherwise asked for each project in turn
+            from apps.projects.phase_utils import normalize_phase
+
+            rows = SelectionCategoryItem.objects.order_by("-project__updated_at", "id").values(
+                "id", "project_id", "project__title", "name", "phase", "unit_price", "price_state",
+                "price_source", "package_code", "is_approved", "is_custom_item", "catalog_product_id",
+            )[:5000]
+            lines = []
+            for r in rows:
+                r["project"] = r.pop("project_id")
+                r["project_title"] = r.pop("project__title")
+                r["catalog_product"] = r.pop("catalog_product_id")
+                r["phase"] = normalize_phase(r["phase"])
+                lines.append(r)
+            return Response({"lines": lines})
         if kind == "selections_by_status":
             approved = SelectionCategoryItem.objects.filter(is_approved=True).count()
             pending = SelectionCategoryItem.objects.filter(is_approved=False).count()

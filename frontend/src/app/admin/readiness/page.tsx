@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, formatMoney, cn, peekCache, storeCache } from "@/lib/api";
+import { apiFetch, formatMoney, cn, peekCache, storeCache, apiFetchAll } from "@/lib/api";
 import type { ProjectSummary } from "@/lib/types";
 import { Badge, Button, EmptyState, Input, Modal, Select, Textarea } from "@/components/ui/primitives";
 
@@ -84,9 +84,9 @@ export default function AdminProjectsPage() {
     if (!loadedOnce.current) setLoading(true); // skeleton only on the first load
     try {
       const [pData, bData, cData] = await Promise.all([
-        apiFetch<ProjectSummary[] | { results: ProjectSummary[] }>(PROJ_PATH).catch(() => []),
+        apiFetchAll<ProjectSummary[] | { results: ProjectSummary[] }>(PROJ_PATH).catch(() => []),
         apiFetch<BrandOpt[] | { results: BrandOpt[] }>(BRAND_PATH).catch(() => []),
-        apiFetch<ClientOpt[] | { results: ClientOpt[] }>(CLIENT_PATH).catch(() => []),
+        apiFetchAll<ClientOpt[] | { results: ClientOpt[] }>(CLIENT_PATH).catch(() => []),
       ]);
       setProjects(Array.isArray(pData) ? pData : (pData as any).results || []);
       setBrands(Array.isArray(bData) ? bData : (bData as any).results || []);

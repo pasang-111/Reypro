@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, formatMoney, cn } from "@/lib/api";
+import { apiFetch, formatMoney, cn, apiFetchAll } from "@/lib/api";
 import { PHASE_LABELS, normalizePhase, phasePricingMode } from "@/lib/stages";
 
 type Line = {
@@ -53,7 +53,7 @@ export default function SelectionIntegrityPage() {
       } catch {
         /* fall through */
       }
-      const projects = await apiFetch<any>("/api/supervisor/projects/");
+      const projects = await apiFetchAll<any>("/api/supervisor/projects/");
       const list = Array.isArray(projects) ? projects : projects?.results || [];
       const all: Line[] = [];
       for (const pr of list.slice(0, 40)) {

@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { apiFetch, formatMoney, cn, mediaUrl } from "@/lib/api";
-import { pickProject } from "@/lib/stages";
+import { apiFetch, formatMoney, cn, mediaUrl, apiFetchCached, peekCache, storeCache } from "@/lib/api";
+import { pickProject, getActiveProjectId } from "@/lib/stages";
 
 type State = "included" | "upgrade" | "unavailable";
 type ColourOption = {
@@ -53,24 +53,44 @@ export default function ColourStudioPage() {
   const [showConfirm, setShowConfirm] = useState<ColourOption | null>(null);
   const [changing, setChanging] = useState<Record<string, boolean>>({});
 
+  const loadedOnce = useRef(false);
   const load = useCallback(async () => {
     setError("");
     try {
-      const projects = await apiFetch<any>("/api/client/projects/");
+      const apply = (data: any) => {
+        setColours((data?.colours || []).map((c: any) => ({
+          ...c,
+          price: Number(c.price ?? c.lump_sum ?? 0) || 0,
+          status: (c.status || c.state || "included") as State,
+        })));
+        setConfirmed(data?.confirmed || []);
+        if (data?.package) setPackageTier(data.package);
+        if (data?.variation) setVariation(data.variation);
+      };
+      const colourPath = (id: number) => `/api/client/projects/${id}/colours/`;
+      const pinned = getActiveProjectId();
+      // First visit this session: paint the last known colours at once, then refresh
+      if (pinned && !loadedOnce.current) {
+        const cached = peekCache<any>(colourPath(pinned), "client");
+        if (cached) {
+          setProjectId(pinned);
+          apply(cached);
+          setLoading(false);
+        }
+      }
+      // Ask for colours alongside the project list instead of after it
+      const early = pinned ? apiFetch<any>(colourPath(pinned)) : null;
+      early?.catch(() => {}); // a stale pinned id is handled below
+      const projects = await apiFetchCached<any>("/api/client/projects/", { ttlMs: 60_000 });
       const project: any = pickProject(projects);
       if (!project) { setColours([]); return; }
       setProjectId(project.id);
       if (project.client_name) setClientName(project.client_name);
       if (project.site_address) setSiteAddress(project.site_address);
-      const data = await apiFetch<any>(`/api/client/projects/${project.id}/colours/`);
-      setColours((data?.colours || []).map((c: any) => ({
-        ...c,
-        price: Number(c.price ?? c.lump_sum ?? 0) || 0,
-        status: (c.status || c.state || "included") as State,
-      })));
-      setConfirmed(data?.confirmed || []);
-      if (data?.package) setPackageTier(data.package);
-      if (data?.variation) setVariation(data.variation);
+      const data = await (early && project.id === pinned ? early : apiFetch<any>(colourPath(project.id)));
+      storeCache(colourPath(project.id), "client", data);
+      apply(data);
+      loadedOnce.current = true;
     } catch (e: any) {
       setError(e?.message || "Could not load colour options");
       setColours([]);

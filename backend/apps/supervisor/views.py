@@ -180,14 +180,19 @@ class SupervisorProjectViewSet(viewsets.ModelViewSet):
         profile = getattr(u, "profile", None)
         qs = ReyproProject.objects.select_related(
             "brand", "client", "site_supervisor", "selection_coordinator"
-        ).prefetch_related(
-            "approval_stages",
-            "selection_items__images",
-            "selection_items__selection_category",
-            "documents",
-            "stage_updates",
-            "variations",
-        )
+        ).prefetch_related("approval_stages")
+        # The list only shows project + stage data; loading every selection, document and
+        # variation for 25 projects made it needlessly slow.
+        if self.action != "list":
+            qs = qs.prefetch_related(
+                "selection_items__images",
+                "selection_items__selection_category",
+                "selection_items__subcategory",
+                "selection_items__catalog_product__gallery_images",
+                "documents",
+                "stage_updates",
+                "variations",
+            )
 
         if u.is_superuser or (profile and profile.role in ("admin", "SUPER_ADMIN", "office")):
             return qs
@@ -1709,7 +1714,9 @@ class ProjectSelectionListCreateView(APIView):
         project, err = self._project(pk, request)
         if err:
             return err
-        qs = project.selection_items.select_related("selection_category").prefetch_related("images").all()
+        qs = project.selection_items.select_related(
+            "selection_category", "subcategory", "catalog_product"
+        ).prefetch_related("images", "catalog_product__gallery_images")
         # Owner client sees all their lines (pending + approved) so the portal isn't empty.
         # Other non-staff users get approved-only.
         profile = getattr(request.user, "profile", None)
@@ -2493,7 +2500,7 @@ class ApprovalsQueueView(APIView):
 
         stage_qs = ApprovalStage.objects.select_related(
             "project", "project__client", "project__brand"
-        ).filter(
+        ).prefetch_related("project__selection_items").filter(
             stage_key__in=["sof_external", "harvey_norman", "window_selection"]
         )
         if status_f == "all":
@@ -2520,23 +2527,18 @@ class ApprovalsQueueView(APIView):
 
         rows = []
         for stage in stage_qs.order_by("-updated_at")[:100]:
-            items = stage.project.selection_items.all()
-            if phase:
-                items = items.filter(phase__in=phase_filter_values(phase))
-            # map stage to phase
             stage_phase = {
                 "sof_external": "sof",
                 "harvey_norman": "internal",
                 "window_selection": "windows",
             }.get(stage.stage_key)
-            if stage_phase:
-                items = stage.project.selection_items.filter(phase=stage_phase)
-            pending = items.filter(is_approved=False).count()
-            total = items.count()
-            amount = 0
-            for it in items:
-                if it.unit_price is not None:
-                    amount += float(it.unit_price) * float(it.quantity or 1)
+            # Filter the prefetched lines in Python: no extra queries per row
+            items = [it for it in stage.project.selection_items.all() if it.phase == stage_phase]
+            pending = sum(1 for it in items if not it.is_approved)
+            total = len(items)
+            amount = sum(
+                float(it.unit_price) * float(it.quantity or 1) for it in items if it.unit_price is not None
+            )
             client = stage.project.client
             rows.append({
                 "stage_id": stage.id,

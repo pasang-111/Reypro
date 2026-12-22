@@ -82,7 +82,7 @@ const STATUS_TONE: Record<string, string> = {
 };
 
 const KPI_PATH = "/api/supervisor/projects/kpis/";
-const RECENT_PATH = "/api/supervisor/projects/?ordering=-updated_at&limit=8";
+const RECENT_PATH = "/api/supervisor/projects/?ordering=-updated_at&page_size=8";
 
 export default function OfficeDashboardPage() {
   // Seed from login-warmed SWR cache so the dashboard is not a wall of skeletons
@@ -154,7 +154,7 @@ export default function OfficeDashboardPage() {
         }
       ),
       swrFetch<ProjectRow[] | { results: ProjectRow[] }>(
-        "/api/supervisor/projects/?ordering=-updated_at&limit=8",
+        "/api/supervisor/projects/?ordering=-updated_at&page_size=8",
         (d) => {
           setRecent(unwrap<ProjectRow>(d).slice(0, 8));
           markReady("proj");
