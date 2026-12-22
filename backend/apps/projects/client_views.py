@@ -3,6 +3,8 @@ Staff CRUD for clients (role=client users).
 Mounted at /api/supervisor/clients/
 """
 from apps.projects.pricing import with_pricing_memo
+from apps.accounts.credentials import send_credentials, temp_password
+from apps.accounts.signals import no_welcome_email
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Count, Q
@@ -83,36 +85,38 @@ class ClientSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         profile_data = validated_data.pop("profile", {})
         brands = profile_data.pop("brands", [])
-        # Blank = no usable password; the client sets one with "Forgot password"
-        password = validated_data.pop("password", None) or None
+        # Blank = generate one; it is emailed to the new user
+        password = validated_data.pop("password", None) or temp_password()
         email = validated_data["email"]
 
-        user = User.objects.create_user(
-            username=email.split("@")[0][:30] + str(User.objects.count()),
-            email=email,
-            password=password,
-            first_name=validated_data.get("first_name", ""),
-            last_name=validated_data.get("last_name", ""),
-            is_active=validated_data.get("is_active", True),
-        )
-        profile, _ = UserProfile.objects.get_or_create(
-            user=user,
-            defaults={
-                "role": Role.CLIENT,
-                "phone": profile_data.get("phone", ""),
-                "notes": profile_data.get("notes", ""),
-                "is_client": True,
-                "is_reypro": True,
-            },
-        )
-        # Force client role for this endpoint
-        profile.role = Role.CLIENT
-        profile.is_client = True
-        profile.phone = profile_data.get("phone", profile.phone)
-        profile.notes = profile_data.get("notes", profile.notes)
-        profile.save()
-        if brands:
-            profile.brands.set(brands)
+        with no_welcome_email():  # the login-details email replaces it
+            user = User.objects.create_user(
+                username=email.split("@")[0][:30] + str(User.objects.count()),
+                email=email,
+                password=password,
+                first_name=validated_data.get("first_name", ""),
+                last_name=validated_data.get("last_name", ""),
+                is_active=validated_data.get("is_active", True),
+            )
+            profile, _ = UserProfile.objects.get_or_create(
+                user=user,
+                defaults={
+                    "role": Role.CLIENT,
+                    "phone": profile_data.get("phone", ""),
+                    "notes": profile_data.get("notes", ""),
+                    "is_client": True,
+                    "is_reypro": True,
+                },
+            )
+            # Force client role for this endpoint
+            profile.role = Role.CLIENT
+            profile.is_client = True
+            profile.phone = profile_data.get("phone", profile.phone)
+            profile.notes = profile_data.get("notes", profile.notes)
+            profile.save()
+            if brands:
+                profile.brands.set(brands)
+        send_credentials(user, password)
         return user
 
     def update(self, instance, validated_data):
@@ -142,6 +146,8 @@ class ClientSerializer(serializers.ModelSerializer):
         profile.save()
         if brands is not None:
             profile.brands.set(brands)
+        if password:
+            send_credentials(instance, password)
         return instance
 
 
