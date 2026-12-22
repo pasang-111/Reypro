@@ -320,7 +320,12 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       setLoading(false);
       };
       // Paint the last known data at once, then refresh in the background.
-      const cached = silent ? undefined : peekCache<any>(path);
+      // A copy prefetched before a project was chosen is used only if it is for that project
+      let cached = silent ? undefined : peekCache<any>(path);
+      if (!silent && !cached && pinned) {
+        const early = peekCache<any>(basePath);
+        if (early?.project?.id === Number(pinned)) cached = early;
+      }
       if (cached) apply(cached);
       let fresh: any;
       try {
