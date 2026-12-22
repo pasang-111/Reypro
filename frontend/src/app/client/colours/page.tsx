@@ -292,7 +292,7 @@ export default function ColourStudioPage() {
                 <ul className="mt-3 max-h-[28rem] space-y-2 overflow-y-auto text-sm">
                   {preview.products.map((p) => (
                     <li key={p.id} className="flex items-center justify-between gap-2">
-                      {p.image && <img src={mediaUrl(p.image)} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover" />}
+                      {p.image && <img src={mediaUrl(p.image, 160)} loading="lazy" decoding="async" alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover" />}
                       <span className={cn("truncate", p.state === "unavailable" && "text-stone-400 line-through")}>{p.name}</span>
                       <span className={cn("shrink-0 text-xs font-semibold",
                         p.state === "unavailable" ? "text-stone-400" : (p.model_price || 0) > 0 ? "text-orange-600" : "text-emerald-700")}>
