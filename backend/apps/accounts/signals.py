@@ -4,6 +4,9 @@ Signals:
 - createsuperuser / is_staff → staff (admin) profile, NOT client
 - Welcome email when a user is promoted to client
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from django.db.models.signals import pre_save, post_save
 from django.dispatch import receiver
 from django.contrib.auth import get_user_model
@@ -11,6 +14,17 @@ from django.contrib.auth import get_user_model
 from .models import UserProfile, Role
 
 User = get_user_model()
+
+_welcome_off: ContextVar = ContextVar("welcome_off", default=False)
+
+
+@contextmanager
+def no_welcome_email():
+    token = _welcome_off.set(True)
+    try:
+        yield
+    finally:
+        _welcome_off.reset(token)
 
 
 @receiver(post_save, sender=User)
@@ -78,6 +92,8 @@ def send_welcome_on_client_promotion(sender, instance: UserProfile, created: boo
     send the official Welcome to Reypro email (once per promotion).
     Skip for brand-new staff profiles.
     """
+    if _welcome_off.get():
+        return
     # Never treat staff/admin as clients for welcome mail
     if instance.user.is_staff or instance.user.is_superuser:
         return
