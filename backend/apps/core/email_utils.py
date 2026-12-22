@@ -19,7 +19,9 @@ from typing import Iterable
 
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
-from django.utils.html import escape
+from django.utils.text import slugify
+
+from apps.core import email_design
 
 logger = logging.getLogger(__name__)
 
@@ -45,17 +47,6 @@ def _brand_name(project=None, brand=None) -> str:
 def _hex(value, fallback: str) -> str:
     v = (value or "").strip()
     return v if re.fullmatch(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})", v) else fallback
-
-
-def _text_on(bg: str) -> str:
-    """Black or white, whichever reads better on this background."""
-    h = bg.lstrip("#")
-    if len(h) == 3:
-        h = "".join(c * 2 for c in h)
-    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-           for c in (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))]
-    lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
-    return "#111111" if lum > 0.179 else "#ffffff"
 
 
 def _brand_colors(brand) -> dict:
@@ -148,91 +139,16 @@ def _reply_to(brand=None) -> list[str] | None:
     return None
 
 
-def _build_html(
-    *,
-    heading: str,
-    greeting_name: str,
-    intro: str,
-    details: list[str] | None,
-    cta_label: str,
-    cta_url: str,
-    brand_name: str,
-    brand_colors: dict,
-    logo_src: str,
-    footer_note: str,
-    footer_lines: list[str],
-    extra_html: str = "",
-) -> str:
-    primary, secondary, accent = (brand_colors[k] for k in ("primary", "secondary", "accent"))
-    on_primary, on_secondary, on_accent = _text_on(primary), _text_on(secondary), _text_on(accent)
-    font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
-
-    if logo_src:
-        logo = (f'<img src="{escape(logo_src)}" alt="{escape(brand_name)}" height="56" '
-                'style="display:block;height:56px;width:auto;max-width:240px;border:0;'
-                'font-size:22px;font-weight:700;color:#111111;" />')
-    else:
-        logo = f'<span style="font-size:24px;font-weight:700;color:#111111;">{escape(brand_name)}</span>'
-
-    rows = ""
-    for line in details or []:
-        if not line:
-            continue
-        label, sep, value = line.partition(": ")
-        cell = "padding:10px 16px;font-size:14px;line-height:1.5;vertical-align:top;"
-        if sep:
-            mono = "font-family:Consolas,Menlo,monospace;font-size:16px;" if label == "Password" else ""
-            rows += (f'<tr><td width="34%" style="{cell}color:{on_accent};">{escape(label)}</td>'
-                     f'<td style="{cell}color:{on_accent};font-weight:600;word-break:break-word;{mono}">{escape(value)}</td></tr>')
-        else:
-            rows += f'<tr><td colspan="2" style="{cell}color:{on_accent};">{escape(line)}</td></tr>'
-    if rows:
-        rows = (f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="{accent}" '
-                f'style="margin:20px 0;background:{accent};border-left:4px solid {secondary};">{rows}</table>')
-
-    button = link = ""
-    if cta_label and cta_url:
-        button = (f'<table role="presentation" cellspacing="0" cellpadding="0" style="margin:24px 0 16px;"><tr>'
-                  f'<td bgcolor="{secondary}" style="border-radius:6px;background:{secondary};">'
-                  f'<a href="{escape(cta_url)}" style="display:inline-block;padding:14px 32px;font-size:15px;'
-                  f'font-weight:700;color:{on_secondary};text-decoration:none;">{escape(cta_label)}</a></td></tr></table>')
-        link = (f'<p style="margin:0;font-size:12px;line-height:1.5;color:#777777;word-break:break-all;">'
-                f'If the button does not work, open this link:<br>'
-                f'<a href="{escape(cta_url)}" style="color:#555555;">{escape(cta_url)}</a></p>')
-
-    contact = "<br>".join(escape(x) for x in footer_lines)
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
-<title>{escape(heading)}</title>
-</head>
-<body style="margin:0;padding:0;background:#eeeeee;font-family:{font};">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0;">{escape(intro)}</div>
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#eeeeee">
-<tr><td align="center" style="padding:24px 12px;">
-<table role="presentation" width="600" cellspacing="0" cellpadding="0" style="width:100%;max-width:600px;background:#ffffff;">
-<tr><td bgcolor="#ffffff" style="padding:24px 32px;border-top:6px solid {secondary};">{logo}</td></tr>
-<tr><td bgcolor="{primary}" style="padding:28px 32px;background:{primary};">
-<h1 style="margin:0;font-size:24px;line-height:1.3;font-weight:700;color:{on_primary};">{escape(heading)}</h1>
-</td></tr>
-<tr><td style="padding:28px 32px 32px;">
-<p style="margin:0 0 12px;font-size:16px;line-height:1.6;color:#222222;">{"Hi " + escape(greeting_name) if greeting_name else "Hi"},</p>
-<p style="margin:0;font-size:15px;line-height:1.6;color:#333333;">{escape(intro)}</p>
-{rows}{extra_html}{button}{link}
-</td></tr>
-<tr><td bgcolor="{primary}" style="padding:24px 32px;background:{primary};font-size:12px;line-height:1.7;color:{on_primary};">
-<strong style="font-size:14px;">{escape(brand_name)}</strong><br>
-{contact}{"<br>" if contact else ""}
-{escape(footer_note or f"You are receiving this because of activity on your {brand_name} project.")}
-</td></tr>
-</table>
-</td></tr>
-</table>
-</body>
-</html>"""
+def _inline_image(path: str, cid: str):
+    """An image that travels inside the email, or None if it cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            image = MIMEImage(f.read())
+    except Exception:  # missing file or unsupported type
+        return None
+    image.add_header("Content-ID", f"<{cid}>")
+    image.add_header("Content-Disposition", "inline", filename=os.path.basename(path))
+    return image
 
 
 def _build_plain(
@@ -295,27 +211,65 @@ def send_action_email(
         subject = subject.replace("ReyPro", brand_name).replace("Reypro", brand_name)
         intro = intro.replace("ReyPro", brand_name)
 
+    # The sender line already carries the company name, so drop the "[Company]" prefix
+    subject = re.sub(r"^\[[^\]]*\]\s*", "", subject)
     colors = _brand_colors(b)
-    logo = _brand_logo_url(b)
-    # An uploaded logo file travels inside the email, so it shows without a public URL
-    logo_image = None
-    if b and not getattr(b, "logo_url", "") and getattr(b, "logo", None):
-        try:
-            with open(b.logo.path, "rb") as f:
-                logo_image = MIMEImage(f.read())
-            logo_image.add_header("Content-ID", "<brandlogo>")
-            logo_image.add_header("Content-Disposition", "inline", filename=os.path.basename(b.logo.path))
-        except Exception:  # missing file, remote storage or SVG: fall back to the URL
-            logo_image = None
-    footer_lines = [x for x in (
-        f"ABN / Licence: {b.abn_or_license}" if b and b.abn_or_license else "",
-        getattr(b, "support_email", ""),
-        getattr(b, "website_url", ""),
-    ) if x]
     origin = _origin()
+    staff = cta_path.startswith(("/admin", "/supervisor"))
+
+    stage = email_design.stage_from(details, getattr(project, "current_stage", "") or "")
+    project_url = stage_url_base = ""
+    if project is not None and origin and not staff and getattr(project, "pk", None):
+        slug = slugify(getattr(project, "title", "") or "")[:40]
+        project_url = f"{origin}/client/projects/{project.pk}" + (f"-{slug}" if slug else "")
+        stage_url_base = f"{project_url}/stages/"
+        # "View progress" opens the exact stage the email is about
+        if cta_path == "/client/progress" and stage:
+            cta_path = f"/client/projects/{project_url.rsplit('/', 1)[1]}/stages/{stage}"
+
     cta_url = ""
     if cta_label and cta_path:
         cta_url = f"{origin}{cta_path}" if origin and cta_path.startswith("/") else cta_path
+
+    images = []
+
+    def embed(path, cid):
+        image = _inline_image(path, cid)
+        if image is None:
+            return ""
+        images.append(image)
+        return f"cid:{cid}"
+
+    def logo_source(field, url_field, cid):
+        url = getattr(b, url_field, "") or ""
+        file = getattr(b, field, None)
+        if not url and file:
+            if file.name.lower().endswith(".svg"):  # Gmail and Outlook do not display SVG
+                return ""
+            try:
+                return embed(file.path, cid) or _public_url(file.url)
+            except NotImplementedError:  # remote storage
+                url = file.url
+        return "" if url.split("?")[0].lower().endswith(".svg") else _public_url(url)
+
+    logo = logo_source("logo", "logo_url", "brandlogo") if b else ""
+    dark_logo = logo_source("dark_logo", "dark_logo_url", "brandlogodark") if logo else ""
+    art = embed(str(email_design.ASSETS / f"{email_design.art_for(stage)}.png"), "heroart")
+
+    links = []
+    if origin and staff:
+        links = [("Approvals", f"{origin}/admin/approvals"), ("Projects", f"{origin}/admin/project")]
+    elif origin:
+        links = [("My progress", f"{origin}/client/progress"), ("Selections", f"{origin}/client/selections"),
+                 ("Payments", f"{origin}/client/payments")]
+    support = getattr(b, "support_email", "") or ""
+    website = getattr(b, "website_url", "") or ""
+    licence = getattr(b, "abn_or_license", "") or ""
+    contacts = [x for x in (
+        (support, f"mailto:{support}") if support else None,
+        (website, website) if website else None,
+        (f"ABN / Licence: {licence}", "") if licence else None,
+    ) if x]
 
     plain = _build_plain(
         greeting_name=greeting_name,
@@ -326,17 +280,26 @@ def send_action_email(
         brand_name=brand_name,
         footer_note=footer_note,
     )
-    html = _build_html(
-        heading=re.sub(r"^\[[^\]]*\]\s*", "", subject),
+    html = email_design.render(
+        heading=subject,
         greeting_name=greeting_name,
         intro=intro,
         details=details,
         cta_label=cta_label,
         cta_url=cta_url,
         brand_name=brand_name,
-        brand_colors=colors,
-        logo_src="cid:brandlogo" if logo_image else logo,
-        footer_lines=footer_lines,
+        gold=colors["secondary"],
+        primary=colors["primary"],
+        logo_src=logo,
+        dark_logo_src=dark_logo,
+        art_src=art,
+        stage=stage,
+        current="" if staff else email_design.ALIASES.get(
+            getattr(project, "current_stage", ""), getattr(project, "current_stage", "")),
+        project_url=project_url,
+        stage_url_base=stage_url_base,
+        links=links,
+        contacts=contacts,
         footer_note=footer_note,
         extra_html=extra_html,
     )
@@ -354,10 +317,10 @@ def send_action_email(
         )
         msg.attach_alternative(html, "text/html")
 
-        if logo_image:
-            msg.attach(logo_image)
-            if not attachments:
-                msg.mixed_subtype = "related"  # keeps the logo from listing as a file
+        for image in images:
+            msg.attach(image)
+        if images and not attachments:
+            msg.mixed_subtype = "related"  # keeps inline images from listing as files
 
         if attachments:
             for att in attachments:
