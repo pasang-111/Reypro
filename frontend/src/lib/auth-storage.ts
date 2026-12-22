@@ -123,6 +123,14 @@ export function clearAccessToken(scope?: AuthRole | "all"): void {
     localStorage.removeItem(KEYS[r].access);
     localStorage.removeItem(KEYS[r].refresh);
     localStorage.removeItem(KEYS[r].user);
+    // saved API responses go with the session
+    try {
+      Object.keys(sessionStorage)
+        .filter((k) => k.startsWith(`rp:swr:${r}:`))
+        .forEach((k) => sessionStorage.removeItem(k));
+    } catch {
+      /* storage unavailable */
+    }
   }
   purgeLegacy();
 }
