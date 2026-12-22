@@ -210,7 +210,18 @@ export function SelectionStudio({
     const prodPath = `/api/supervisor/catalog-products/?phase=${phase}${projectId ? `&project=${projectId}` : ""}`;
     // Revisit = instant paint from the remembered copy; skeleton only on a true first load.
     const hadCache = peekCache(catPath) !== undefined && peekCache(prodPath) !== undefined;
-    if (!hadCache) setLoading(true);
+    if (!hadCache) {
+      // drop the previous phase's data so its categories never show under this tab
+      setCategories([]);
+      setInactiveCats([]);
+      setProducts([]);
+      setLoading(true);
+    }
+    let gotCategories = false;
+    let gotProducts = false;
+    const done = () => {
+      if (gotCategories && gotProducts) setLoading(false);
+    };
     try {
       await Promise.all([
         swrFetch<SelectionCategory[] | { results: SelectionCategory[] }>(catPath, (catRes) => {
@@ -218,12 +229,15 @@ export function SelectionStudio({
           const catList = Array.isArray(catRes) ? catRes : catRes.results || [];
           setCategories(catList.filter((c) => c.is_active !== false));
           setInactiveCats(catList.filter((c) => c.is_active === false));
+          gotCategories = true;
+          done();
         }),
         swrFetch<CatalogProduct[] | { results: CatalogProduct[] }>(prodPath, (prodRes) => {
           if (id !== reqId.current) return;
           const prodList = Array.isArray(prodRes) ? prodRes : prodRes.results || [];
           setProducts(prodList.filter((p) => p.is_active !== false));
-          setLoading(false);
+          gotProducts = true;
+          done();
         }),
       ]);
     } catch {
@@ -448,7 +462,14 @@ export function SelectionStudio({
             <button
               key={p}
               type="button"
-              onClick={() => setPhase(p)}
+              onClick={() => {
+                if (p === phase) return;
+                // reset the drill-down and search with the tab, so nothing carries over
+                setActiveTopId(null);
+                setActiveSubId(null);
+                setSearch("");
+                setPhase(p);
+              }}
               className={cn(
                 "flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-medium transition",
                 active
