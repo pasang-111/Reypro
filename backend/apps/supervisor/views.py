@@ -2,6 +2,8 @@
 Supervisor Command Center API.
 """
 import os
+from apps.accounts.credentials import send_credentials, temp_password
+from apps.accounts.signals import no_welcome_email
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db.models import Q, Count
@@ -434,31 +436,33 @@ class StaffUserSerializer(drf_serializers.ModelSerializer):
     def create(self, validated_data):
         profile_data = validated_data.pop("profile", {})
         brands = profile_data.pop("brands", [])
-        # Blank = no usable password; the person sets one with "Forgot password"
-        password = validated_data.pop("password", None) or None
+        # Blank = generate one; it is emailed to the new user
+        password = validated_data.pop("password", None) or temp_password()
         email = validated_data["email"]
         role = profile_data.get("role") or Role.SUPERVISOR
         if role not in {r.value for r in STAFF_ROLES}:
             role = Role.SUPERVISOR
 
-        user = User.objects.create_user(
-            username=email.split("@")[0][:30] + str(User.objects.count()),
-            email=email,
-            password=password,
-            first_name=validated_data.get("first_name", ""),
-            last_name=validated_data.get("last_name", ""),
-            is_active=validated_data.get("is_active", True),
-            is_staff=True,  # staff portal access
-        )
-        profile, _ = UserProfile.objects.get_or_create(user=user)
-        profile.role = role
-        profile.is_client = False
-        profile.is_reypro = True
-        profile.phone = profile_data.get("phone", "") or ""
-        profile.notes = profile_data.get("notes", "") or ""
-        profile.save()
-        if brands:
-            profile.brands.set(brands)
+        with no_welcome_email():  # the login-details email replaces it
+            user = User.objects.create_user(
+                username=email.split("@")[0][:30] + str(User.objects.count()),
+                email=email,
+                password=password,
+                first_name=validated_data.get("first_name", ""),
+                last_name=validated_data.get("last_name", ""),
+                is_active=validated_data.get("is_active", True),
+                is_staff=True,  # staff portal access
+            )
+            profile, _ = UserProfile.objects.get_or_create(user=user)
+            profile.role = role
+            profile.is_client = False
+            profile.is_reypro = True
+            profile.phone = profile_data.get("phone", "") or ""
+            profile.notes = profile_data.get("notes", "") or ""
+            profile.save()
+            if brands:
+                profile.brands.set(brands)
+        send_credentials(user, password)
         return user
 
     def update(self, instance, validated_data):
@@ -487,6 +491,8 @@ class StaffUserSerializer(drf_serializers.ModelSerializer):
         profile.save()
         if brands is not None:
             profile.brands.set(brands)
+        if password:
+            send_credentials(instance, password)
         return instance
 
 
