@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { ProgressRing } from "@/components/ProgressTimeline";
 import { DocumentVault } from "@/components/DocumentVault";
-import { apiFetch, formatMoney, cn } from "@/lib/api";
+import { apiFetch, formatMoney, cn, swrFetch, peekCache } from "@/lib/api";
 import {
   STAGE_ORDER,
   STAGE_LABELS,
@@ -41,11 +41,14 @@ export default function ClientProjectTrackerPage() {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    const path = `/api/client/projects/${projectId}/`;
+    if (!peekCache(path, "client")) setLoading(true);
     setError("");
     try {
-      const data = await apiFetch<ProjectDetail>(`/api/client/projects/${projectId}/`);
-      setProject(data);
+      await swrFetch<ProjectDetail>(path, (data) => {
+        setProject(data);
+        setLoading(false);
+      }, { role: "client" });
     } catch (e: any) {
       setError(e.message || "Could not load project");
     } finally {
