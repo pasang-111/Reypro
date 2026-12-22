@@ -75,9 +75,8 @@ class AuthTests(TestCase):
         self.assertEqual(self.as_user(self.supervisor).post("/api/supervisor/users/", body).status_code, 403)
         r = self.as_user(self.admin).post("/api/supervisor/users/", body)
         self.assertEqual(r.status_code, 201, r.content)
-        self.assertFalse(User.objects.get(email="new@a.test").has_usable_password())
+        self.assertTrue(User.objects.get(email="new@a.test").has_usable_password())  # emailed to them
 
     def test_supervisor_has_no_office_rights_and_client_no_staff_rights(self):
         self.assertEqual(self.as_user(self.supervisor).get("/api/office/dashboard/").status_code, 403)
         self.assertEqual(self.as_user(self.owner).get("/api/supervisor/projects/").status_code, 403)
-
