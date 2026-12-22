@@ -182,7 +182,7 @@ export function UsersAdmin() {
         });
         showToast("Staff updated");
       } else {
-        body.password = form.password; // blank: they use "Forgot password"
+        body.password = form.password; // blank: the server generates one and emails it
         await apiFetch("/api/supervisor/users/", {
           method: "POST",
           body: JSON.stringify(body),
@@ -418,7 +418,7 @@ export function UsersAdmin() {
               type="password"
               value={form.password}
               onChange={(e) => setForm({ ...form, password: e.target.value })}
-              placeholder="Default: ChangeMe123!"
+              placeholder="Blank: auto-generated and emailed"
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
