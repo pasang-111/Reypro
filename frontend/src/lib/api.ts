@@ -15,6 +15,7 @@
  */
 import {
   getAccessToken,
+  getAuthUser,
   setAccessToken,
   getRefreshToken,
   setRefreshToken,
@@ -162,8 +163,13 @@ export async function apiFetchAll<T = any>(path: string, options: ApiOptions = {
  * Short-lived client cache for data that rarely changes but is requested on EVERY page
  * (current user, brands, ...). The shells remount on each navigation; without this each
  * click re-downloaded them before the page could start loading its own data.
- * Keyed by token so two users on one browser never share entries.
+ * Keyed by user id so two users on one browser never share entries.
  */
+/** Cache owner = the signed-in user, NOT the token, so a token refresh keeps the cache. */
+function cacheOwner(role: AuthRole): string {
+  return String(getAuthUser<{ id?: number }>(role)?.id ?? (getAccessToken(role) || "").slice(-16));
+}
+
 const apiCache = new Map<string, { t: number; data: any }>();
 
 export async function apiFetchCached<T = any>(
@@ -171,7 +177,7 @@ export async function apiFetchCached<T = any>(
   opts: { ttlMs?: number; role?: AuthRole } = {}
 ): Promise<T> {
   const role: AuthRole = opts.role ?? roleForPath();
-  const key = `${role}:${(getAccessToken(role) || "").slice(-16)}:${path}`;
+  const key = `${role}:${cacheOwner(role)}:${path}`;
   const hit = apiCache.get(key);
   if (hit && Date.now() - hit.t < (opts.ttlMs ?? 60_000)) return hit.data as T;
   const data = await apiFetch<T>(path, { role });
@@ -182,10 +188,10 @@ export async function apiFetchCached<T = any>(
 /**
  * Seed the short-lived cache with data we already have (e.g. the user returned by /login),
  * so the first screen after login does not ask the server for it again.
- * Call AFTER the new access token has been stored (the cache key includes the token tail).
+ * Call AFTER the session has been stored (the cache key includes the user id).
  */
 export function primeCached(path: string, data: any, role: AuthRole) {
-  const key = `${role}:${(getAccessToken(role) || "").slice(-16)}:${path}`;
+  const key = `${role}:${cacheOwner(role)}:${path}`;
   apiCache.set(key, { t: Date.now(), data });
 }
 
@@ -193,11 +199,11 @@ export function primeCached(path: string, data: any, role: AuthRole) {
  * STALE-WHILE-REVALIDATE: remembers the last response per endpoint (memory + sessionStorage, so it
  * survives navigation AND a browser refresh). Screens paint the remembered data instantly and
  * refresh it in the background, so revisiting a page shows real content instead of skeletons.
- * Keyed by token tail so different users never see each other's data.
+ * Keyed by user id so different users never see each other's data; cleared on sign-out.
  */
 const swrMem = new Map<string, any>();
 const SWR_PREFIX = "rp:swr:";
-const swrKey = (path: string, role: AuthRole) => `${role}:${(getAccessToken(role) || "").slice(-16)}:${path}`;
+const swrKey = (path: string, role: AuthRole) => `${role}:${cacheOwner(role)}:${path}`;
 
 export function peekCache<T = any>(path: string, role?: AuthRole): T | undefined {
   const k = swrKey(path, role ?? roleForPath());
