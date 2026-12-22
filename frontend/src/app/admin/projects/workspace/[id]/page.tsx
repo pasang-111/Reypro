@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { OfficePage, Card, Badge, EmptyHint } from "@/components/office/OfficePage";
-import { apiFetch, formatMoney, apiFetchAll } from "@/lib/api";
+import { apiFetch, formatMoney, apiFetchAll, swrFetch } from "@/lib/api";
 
 type Project = {
   id: number;
@@ -37,26 +37,19 @@ export default function ProjectWorkspacePage() {
   const load = useCallback(async () => {
     setErr("");
     try {
-      // Ask for everything at once; the header still paints as soon as the project arrives
-      const projectP = apiFetch<Project>(`/api/supervisor/projects/${id}/`).then((p) => {
-        setProject(p);
-        return p;
-      });
-      const [, pkgs, tpls, cons, status, workflow, varn] = await Promise.all([
-        projectP,
-        apiFetchAll<any>("/api/office/packages/").catch(() => []),
-        apiFetchAll<any>("/api/office/workflows/?status=published").catch(() => []),
-        apiFetchAll<any>(`/api/office/contracts/?project=${id}`).catch(() => []),
-        apiFetch<any>(`/api/office/projects/${id}/contract-status/`).catch(() => null),
-        apiFetch<any>(`/api/office/projects/${id}/workflow/`).catch(() => null),
-        apiFetch<any>(`/api/office/projects/${id}/variation/`).catch(() => null),
+      // Everything at once; each part paints from the saved copy first, then refreshes
+      const rows = (d: any) => (Array.isArray(d) ? d : d?.results || []);
+      const get = (path: string, set: (d: any) => void, all = false) =>
+        swrFetch<any>(path, set, { role: "staff", all });
+      await Promise.all([
+        get(`/api/supervisor/projects/${id}/`, setProject),
+        get("/api/office/packages/", (d) => setPackages(rows(d)), true).catch(() => {}),
+        get("/api/office/workflows/?status=published", (d) => setWorkflows(rows(d)), true).catch(() => {}),
+        get(`/api/office/contracts/?project=${id}`, (d) => setContracts(rows(d)), true).catch(() => {}),
+        get(`/api/office/projects/${id}/contract-status/`, setContractStatus).catch(() => {}),
+        get(`/api/office/projects/${id}/workflow/`, setWf).catch(() => {}),
+        get(`/api/office/projects/${id}/variation/`, setVariation).catch(() => {}),
       ]);
-      setPackages(Array.isArray(pkgs) ? pkgs : pkgs.results || []);
-      setWorkflows(Array.isArray(tpls) ? tpls : tpls.results || []);
-      setContracts(Array.isArray(cons) ? cons : cons.results || []);
-      setContractStatus(status);
-      setWf(workflow);
-      setVariation(varn);
     } catch (e: any) {
       setErr(e?.message || String(e));
     }
