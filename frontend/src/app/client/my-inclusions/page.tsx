@@ -41,7 +41,7 @@ export default function MyInclusionsPage() {
           <ul className="divide-y rounded-2xl border bg-white">
             {[...ph.approved.map((l: any) => [l, "Approved"]), ...ph.in_review.map((l: any) => [l, "In review"])].map(([l, status]: any) => (
               <li key={l.id} className="flex items-center gap-3 p-3 text-sm">
-                {(l.display_image_url || l.image_url) && <img src={mediaUrl(l.display_image_url || l.image_url)} alt="" className="h-14 w-14 rounded-lg object-cover" />}
+                {(l.display_image_url || l.image_url) && <img src={mediaUrl(l.display_image_url || l.image_url, 160)} loading="lazy" decoding="async" alt="" className="h-14 w-14 rounded-lg object-cover" />}
                 <div className="flex-1">
                   <div className="font-semibold">{l.name}</div>
                   <div className="text-stone-500">{[l.colour, `Qty ${Number(l.quantity)}`, l.state === "upgrade" ? `Upgrade ${formatMoney(l.line_total)}` : "Included"].filter(Boolean).join(", ")}</div>
