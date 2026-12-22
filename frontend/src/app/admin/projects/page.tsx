@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, formatMoney, cn, apiFetchAll } from "@/lib/api";
+import { apiFetch, formatMoney, cn, apiFetchAll, swrFetch } from "@/lib/api";
 import type { ProjectSummary } from "@/lib/types";
 import { Badge, Button, EmptyState, Input, Modal, Select, Textarea } from "@/components/ui/primitives";
 
@@ -74,10 +74,15 @@ export default function AdminProjectsPage() {
       apiFetchAll<ClientOpt[] | { results: ClientOpt[] }>("/api/supervisor/clients/?is_active=true")
         .then((d) => setClients(Array.isArray(d) ? d : d.results || []))
         .catch(() => {});
-      const pData = await apiFetchAll<ProjectSummary[] | { results: ProjectSummary[] }>(
-        "/api/supervisor/projects/"
-      ).catch(() => []);
-      setProjects(Array.isArray(pData) ? pData : (pData as any).results || []);
+      await swrFetch<ProjectSummary[] | { results: ProjectSummary[] }>(
+        "/api/supervisor/projects/",
+        (pData) => {
+          setProjects(Array.isArray(pData) ? pData : pData.results || []);
+          loadedOnce.current = true;
+          setLoading(false);
+        },
+        { role: "staff", all: true }
+      );
     } catch {
       if (!loadedOnce.current) setProjects([]);
     } finally {
