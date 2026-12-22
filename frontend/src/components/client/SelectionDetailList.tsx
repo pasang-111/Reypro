@@ -65,7 +65,7 @@ function ItemCard({ item, onZoom }: { item: SelectionItem; onZoom: (imgs: string
           >
             {main ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={main.url} alt={item.name} className="h-full w-full object-cover" />
+              <img src={mediaUrl(main.url, 800)} loading="lazy" alt={item.name} className="h-full w-full object-cover" />
             ) : (
               <span className="flex h-full items-center justify-center text-3xl text-stone-300">📦</span>
             )}
@@ -89,7 +89,7 @@ function ItemCard({ item, onZoom }: { item: SelectionItem; onZoom: (imgs: string
                   )}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={im.url} alt="" className="h-full w-full object-cover" />
+                  <img src={mediaUrl(im.url, 160)} loading="lazy" alt="" className="h-full w-full object-cover" />
                 </button>
               ))}
             </div>
