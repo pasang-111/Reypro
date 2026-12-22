@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { cn } from "@/lib/api";
+import { cn, peekCache, swrFetch } from "@/lib/api";
+import { getActiveProjectId } from "@/lib/stages";
 import { clearAccessToken } from "@/lib/auth-storage";
 import { PACKAGE_BADGE, type PackageTier } from "@/lib/reycorp-types";
 import { CartButton } from "@/components/client/CartButton";
@@ -84,6 +85,20 @@ export function ClientLuxuryShell({
   }
 
   // Close menus on navigation
+  // Load both marketplaces quietly in the background, so they open from the saved copy
+  useEffect(() => {
+    if (window.location.pathname.startsWith("/client/marketplace")) return;
+    const timer = window.setTimeout(() => {
+      const pinned = getActiveProjectId();
+      for (const phase of ["sof", "internal"]) {
+        const base = `/api/client/marketplace-bootstrap/?phase=${phase}`;
+        const path = pinned ? `${base}&project=${pinned}` : base;
+        if (!peekCache(path, "client")) swrFetch(path, () => {}, { role: "client" }).catch(() => {});
+      }
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   useEffect(() => {
     setMenu(false);
     setMoreOpen(false);
