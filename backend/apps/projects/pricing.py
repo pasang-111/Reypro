@@ -237,9 +237,9 @@ def resolve_selection(project, product=None, variant=None, colour=None, qty=1) -
             colour_res = _lookup_target(contract, pkg, rate, ttype, tid)
             if colour_res:
                 break
-        if colour_res is None:
-            colour_res = {"state": "unavailable", "price": None, "source": "none", "rule_id": None,
-                          "message": "This colour is not part of your package."}
+        if colour_res is None:  # not set: follows the product, no colour charge
+            colour_res = {"state": "included", "price": ZERO, "source": "default",
+                          "rule_id": None, "message": ""}
 
     colour_only = product is None and variant is None
     if colour_only:
