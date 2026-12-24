@@ -5,14 +5,15 @@ import { imagesForFinish, type FinishOption, type ProductCardData } from "@/comp
 import { cn, formatMoney, mediaUrl } from "@/lib/api";
 import type { ThumbWidth } from "@/lib/api";
 
-/** What one colour costs this client. SOF colours are always included. */
+/** What one colour costs this client. SOF is included unless the server marks an upgrade. */
 export function finishInfo(p: ProductCardData, colour: string, sofFree: boolean) {
   const all = p.finishOptions || [];
   const fin: FinishOption | null = all.find((f) => f.name === colour) || null;
-  const state = sofFree ? "included" : String(fin?.effective_state || fin?.state || p.inclusion || "included");
+  const marked = String(fin?.effective_state || fin?.state || p.inclusion || "included");
+  const state = sofFree && marked !== "upgrade" ? "included" : marked;
   const raw = Number(fin?.price_inc_gst ?? fin?.unit_price ?? p.upgradePrice ?? 0);
   const price = state === "upgrade" && raw > 0 ? raw : 0;
-  const lump = sofFree ? 0 : Number(fin?.colour_lump_sum ?? p.colourUpgrade ?? 0);
+  const lump = Number(fin?.colour_lump_sum ?? p.colourUpgrade ?? 0);
   return { fin, state, price, lump };
 }
 
