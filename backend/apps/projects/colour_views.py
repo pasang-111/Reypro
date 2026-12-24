@@ -16,7 +16,7 @@ from rest_framework import permissions, serializers, status, viewsets
 from rest_framework.response import Response
 
 from apps.projects.models import (
-    AuditLog, Availability, ColourFinish, ColourGroup, SelectionCategory,
+    AuditLog, Availability, ColourFinish, ColourGroup, InclusionPackage, PackageAvailability, SelectionCategory,
 )
 from apps.projects.office_views import IsOffice
 
@@ -31,6 +31,36 @@ GROUP_AUDIT_FIELDS = ["key", "name", "mandatory_consistency", "allow_mixing", "i
 
 def _snap(obj, fields):
     return {f: str(getattr(obj, f)) for f in fields}
+
+
+PACKAGE_CODES = ("essential", "luxury", "premium")
+
+
+def _colour_rows(finish) -> dict:
+    rows = PackageAvailability.objects.filter(
+        target_type="colour", target_id=finish.pk, package__code__in=PACKAGE_CODES
+    ).select_related("package")
+    return {r.package.code: r for r in rows}
+
+
+def _save_colour_rows(finish, data, before):
+    """Write changed package settings to the matrix, which is what pricing reads."""
+    existing = _colour_rows(finish)
+    for package in InclusionPackage.objects.filter(code__in=PACKAGE_CODES):
+        code = package.code
+        if f"{code}_availability" not in data and f"{code}_lump_sum" not in data:
+            continue
+        state = data.get(f"{code}_availability", getattr(finish, f"{code}_availability"))
+        price = data.get(f"{code}_lump_sum", getattr(finish, f"{code}_lump_sum")) or 0
+        changed = bool(before) and (state != before.get(f"{code}_availability")
+                                    or float(price) != float(before.get(f"{code}_lump_sum") or 0))
+        # An untouched default ("upgrade" at $0) must not create a cell of its own
+        meaningful = state == "unavailable" or (state == "upgrade" and price > 0)
+        if changed or (code not in existing and meaningful):
+            PackageAvailability.objects.update_or_create(
+                package=package, target_type="colour", target_id=finish.pk,
+                defaults={"state": state, "upgrade_price_inc_gst": price if state == "upgrade" else None},
+            )
 
 
 class ColourFinishSerializer(serializers.ModelSerializer):
@@ -49,6 +79,25 @@ class ColourFinishSerializer(serializers.ModelSerializer):
         read_only_fields = ["created_at", "updated_at"]
         # unique_together(group, slug) is checked in validate() so a blank slug works
         validators = []
+
+    # The package settings on this page ARE the price matrix's colour cells
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        for code, row in _colour_rows(obj).items():
+            data[f"{code}_availability"] = row.state
+            data[f"{code}_lump_sum"] = f"{(row.upgrade_price_inc_gst or 0):.2f}"
+        return data
+
+    def create(self, validated_data):
+        obj = super().create(validated_data)
+        _save_colour_rows(obj, validated_data, {})
+        return obj
+
+    def update(self, instance, validated_data):
+        before = self.to_representation(instance)
+        obj = super().update(instance, validated_data)
+        _save_colour_rows(obj, validated_data, before)
+        return obj
 
     def validate_swatch(self, v):
         v = (v or "").strip()
