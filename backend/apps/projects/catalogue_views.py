@@ -89,6 +89,7 @@ class PriceMatrixView(APIView):
                 "product_id": v.product_id,
                 "product_name": v.product.name if v.product_id else "",
                 "sku": v.sku,
+                "colour_finish_id": v.colour_finish_id,
                 "colour": (v.colour_finish.name if v.colour_finish_id else v.colour_label) or "",
                 "supplier_cost": float(v.supplier_cost) if v.supplier_cost is not None else None,
                 "packages": {p.code: cell(p, "variant", v.id) for p in packages},
@@ -102,6 +103,8 @@ class PriceMatrixView(APIView):
                 "target_id": c.id,
                 "name": c.name,
                 "group": c.group.name if c.group_id else "",
+                # a whole-group rule (CSV import) applies when the colour has none of its own
+                "group_packages": {p.code: cell(p, "colour_group", c.group_id) for p in packages},
                 "packages": {p.code: cell(p, "colour", c.id) for p in packages},
             })
 
@@ -161,6 +164,16 @@ class PriceMatrixView(APIView):
         if not wanted:
             return Response({"updated": 0, "rows": [], "access_added": 0})
 
+        cleared = [k for k, v in wanted.items() if v[1] == "unset"]
+        for key in cleared:
+            pkg = wanted.pop(key)[0]
+            removed, _ = PackageAvailability.objects.filter(
+                package=pkg, target_type=key[1], target_id=key[2]).delete()
+            if removed:
+                AuditLog.objects.create(
+                    actor=request.user, action="availability.clear", entity_type="PackageAvailability",
+                    entity_id=f"{key[1]}:{key[2]}", after={"package": pkg.code})
+
         now = timezone.now()
         updated = []
         touched_products = set()
@@ -215,6 +228,8 @@ class PriceMatrixView(APIView):
                 touched_products.update(
                     CatalogProductVariant.objects.filter(pk__in=variant_ids).values_list("product_id", flat=True)
                 )
+        from apps.projects.catalog_cache import bump_catalog_version
+        bump_catalog_version()  # bulk writes skip signals: show the new prices at once
         from apps.projects.pricing import sync_product_access
         access_added = sync_product_access(touched_products)
         return Response({"updated": len(updated), "rows": updated, "access_added": access_added})
