@@ -14,7 +14,9 @@ export function finishInfo(p: ProductCardData, colour: string, sofFree: boolean)
   const raw = Number(fin?.price_inc_gst ?? fin?.unit_price ?? p.upgradePrice ?? 0);
   const price = state === "upgrade" && raw > 0 ? raw : 0;
   const lump = Number(fin?.colour_lump_sum ?? p.colourUpgrade ?? 0);
-  return { fin, state, price, lump };
+  // Any charge (item or colour) makes this an upgrade
+  const upgrade = state !== "unavailable" && (state === "upgrade" || price > 0 || lump > 0);
+  return { fin, state, price, lump, upgrade };
 }
 
 /** The colour to show first: the saved one, else the default, else the first the client can have. */
@@ -26,12 +28,12 @@ export function startColour(p: ProductCardData, saved: string, sofFree: boolean)
 }
 
 export function PriceLine({ p, colour, sofFree }: { p: ProductCardData; colour: string; sofFree: boolean }) {
-  const { state, price, lump } = finishInfo(p, colour, sofFree);
+  const { state, price, lump, upgrade } = finishInfo(p, colour, sofFree);
   if (state === "unavailable") return <span className="text-sm text-stone-500">Not in your package</span>;
   return (
     <span className="text-sm">
-      {state === "upgrade" ? (
-        <span className="font-bold text-amber-800">{price ? `+${formatMoney(price)}` : "Upgrade"}</span>
+      {upgrade ? (
+        <span className="font-bold text-amber-800">{price ? `Upgrade +${formatMoney(price)}` : "Upgrade"}</span>
       ) : (
         <span className="font-bold text-emerald-700">Included</span>
       )}
@@ -91,7 +93,7 @@ export function ColourOptions({
       </p>
       <div className="grid grid-cols-2 gap-2">
         {shown.map((f) => {
-          const { state, price, lump } = finishInfo(p, f.name, sofFree);
+          const { state, price, lump, upgrade } = finishInfo(p, f.name, sofFree);
           const off = state === "unavailable";
           const photo = hasOwnPhoto(p, f) ? imagesForFinish(p, f)[0] : "";
           const extra = price + lump;
@@ -113,9 +115,9 @@ export function ColourOptions({
               />
               <span className="min-w-0">
                 <span className="line-clamp-2 text-xs font-bold leading-tight text-stone-900">{f.name}</span>
-                <span className={cn("block text-[11px]", off ? "text-stone-500" : extra || state === "upgrade" ? "text-amber-800" : "text-emerald-700")}>
+                <span className={cn("block text-[11px]", off ? "text-stone-500" : upgrade ? "text-amber-800" : "text-emerald-700")}>
                   {f.name === savedColour && "✓ "}
-                  {off ? "Not in package" : extra ? `+${formatMoney(extra)}` : state === "upgrade" ? "Upgrade" : "Included"}
+                  {off ? "Not in package" : upgrade ? (extra ? `Upgrade +${formatMoney(extra)}` : "Upgrade") : "Included"}
                 </span>
               </span>
             </button>
@@ -202,11 +204,17 @@ export function MarketCard({ p, onOpen, ...c }: ChoiceProps & { p: ProductCardDa
     if (c.savedColour) setColour(c.savedColour);
   }, [c.savedColour]);
   const photos = photosFor(p, colour, c.sofFree);
+  const { upgrade } = finishInfo(p, colour, c.sofFree);
 
   return (
     <article className={cn("flex flex-col overflow-hidden rounded-2xl border bg-white", c.selected ? "border-emerald-500 ring-1 ring-emerald-500" : "border-stone-200")}>
       <button type="button" onClick={() => onOpen(colour)} aria-label={`View ${p.name}`} className="relative block aspect-[4/3] bg-stone-100">
         <Photo url={photos[0]} alt={`${p.name} ${colour}`} />
+        {upgrade && (
+          <span className="absolute left-3 top-3 rounded-full bg-amber-500 px-3 py-1 text-xs font-bold text-stone-950 shadow">
+            Upgrade
+          </span>
+        )}
       </button>
       <div className="flex flex-1 flex-col gap-3 p-4">
         <div>
