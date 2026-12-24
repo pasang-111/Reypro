@@ -173,9 +173,9 @@ class PriceContext:
                 colour_res = self._lookup(ttype, tid)
                 if colour_res:
                     break
-            if colour_res is None:
-                colour_res = {"state": "unavailable", "price": None, "source": "none", "rule_id": None,
-                              "message": "This colour is not part of your package."}
+            if colour_res is None:  # not set: follows the product, no colour charge
+                colour_res = {"state": "included", "price": ZERO, "source": "default",
+                              "rule_id": None, "message": ""}
 
         if product_id is None and variant is None:  # colour-only
             if colour_res is None:
@@ -427,6 +427,15 @@ def annotate_catalog_rows(project, products, rows, colour: str | None = None, ph
                 opts = _all_included(raw_opts)
             except Exception:
                 opts = []
+            if ctx.active:  # open phase: every finish stays selectable, upgrades show their price
+                for option in opts:
+                    found = ctx.resolve_model_price(prod, colour_name=str(option["id"] or option["name"]))
+                    if found.get("effective_state") == "upgrade":
+                        price = found.get("unit_price") if found.get("state") == "upgrade" else 0.0
+                        option.update({"state": "upgrade", "effective_state": "upgrade",
+                                       "colour_state": found.get("colour_state"),
+                                       "unit_price": price, "price_inc_gst": price,
+                                       "colour_lump_sum": found.get("colour_lump_sum") or 0.0})
             row["finish_options"] = opts
             if opts:
                 row["colour_options"] = [f["name"] for f in opts]
@@ -472,3 +481,4 @@ def annotate_catalog_rows(project, products, rows, colour: str | None = None, ph
             # Colour list always mirrors the catalogue's real finishes (exact names)
             row["colour_options"] = [f["name"] for f in opts]
     return True
+    
