@@ -179,6 +179,14 @@ def _build_plain(
     return "\n".join(lines)
 
 
+def _deliver(msg, to_email: str):
+    """Background SMTP send. A failure is written to the server log, not swallowed."""
+    try:
+        msg.send(fail_silently=False)
+    except Exception:
+        logger.exception("Email to %s was not delivered", to_email)
+
+
 def send_action_email(
     *,
     to_email: str | None,
@@ -340,7 +348,7 @@ def send_action_email(
 
         # SMTP takes seconds (or hangs), so don't make the request wait for it
         if settings.EMAIL_BACKEND.endswith("smtp.EmailBackend"):
-            threading.Thread(target=msg.send, kwargs={"fail_silently": True}).start()
+            threading.Thread(target=_deliver, args=(msg, to_email)).start()
         else:
             msg.send(fail_silently=True)
         sent = sent_this_request.get()

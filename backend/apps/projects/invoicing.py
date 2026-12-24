@@ -12,6 +12,8 @@ Rules
 """
 from __future__ import annotations
 
+import logging
+
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -27,6 +29,9 @@ from apps.projects.models import (
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
 OPEN_STATUSES = ("pending", "partially_paid")
+
+
+logger = logging.getLogger(__name__)
 
 
 class InvoiceError(ValueError):
@@ -142,6 +147,8 @@ def create_invoice_from_breakdown(project, breakdown: dict, *, actor=None, stage
                     "number": inv.invoice_number, "status": inv.status,
                     "total": str(inv.total_incl_gst), "stage": stage_key,
                 })
+                if issue:
+                    _notify_client_invoice(inv, "New invoice issued", _issued_text(inv))
                 return inv
         except IntegrityError:
             if attempt == 4:
@@ -164,8 +171,7 @@ def issue_invoice(inv: ProjectInvoice, *, actor=None) -> ProjectInvoice:
     inv.due_date = inv.due_date or today + timedelta(days=_due_days())
     inv.save(update_fields=["status", "issue_date", "due_date", "updated_at"])
     _audit(actor, "invoice.issue", inv, after={"status": "pending", "due": str(inv.due_date)})
-    _notify_client_invoice(inv, "New invoice issued",
-                           f"Invoice {inv.invoice_number} for ${inv.total_incl_gst} is due {inv.due_date:%d %b %Y}.")
+    _notify_client_invoice(inv, "New invoice issued", _issued_text(inv))
     return inv
 
 
@@ -227,6 +233,8 @@ def void_invoice(inv: ProjectInvoice, *, reason: str, actor=None) -> ProjectInvo
     inv.notes = (inv.notes + "\n" if inv.notes else "") + f"VOID: {reason.strip()}"
     inv.save(update_fields=["status", "notes", "updated_at"])
     _audit(actor, "invoice.void", inv, before=before, after={"status": "void"}, reason=reason)
+    _notify_client_invoice(inv, "Invoice cancelled",
+                           f"Invoice {inv.invoice_number} has been cancelled. Please do not pay it.")
     run = SelectionPhaseRun.objects.filter(invoice=inv).first()
     if run and run.status in ("invoiced", "awaiting_payment", "partially_paid"):
         run.invoice = None
@@ -260,13 +268,40 @@ def _sync_phase_after_payment(inv: ProjectInvoice):
     run.save(update_fields=["status", "updated_at"])
 
 
+def _issued_text(inv) -> str:
+    due = f", due {inv.due_date:%d %b %Y}" if inv.due_date else ""
+    return f"Invoice {inv.invoice_number} for ${inv.total_incl_gst:,.2f} is ready{due}."
+
+
 def _notify_client_invoice(inv, title, body):
+    """In-app notice plus branded email, sent once the database change is saved."""
     try:
         from apps.projects.notify import notify_client
         notify_client(inv.project, inv.related_stage_key or "", title=title, body=body,
                       kind="info", link="/client/payments")
     except Exception:
-        pass
+        logger.exception("In-app invoice notice failed for %s", inv.invoice_number)
+
+    def email():
+        try:
+            from apps.core import email_utils
+            project, client = inv.project, inv.project.client
+            if not client or not client.email:
+                return
+            details = [f"Project: {email_utils._project_label(project)}", f"Invoice: {inv.invoice_number}"]
+            if inv.status != "void":
+                details += [f"Total incl. GST: ${inv.total_incl_gst:,.2f}", f"Balance due: ${inv.balance_due:,.2f}"]
+                if inv.due_date and inv.balance_due > 0:
+                    details.append(f"Due date: {inv.due_date:%d %b %Y}")
+            email_utils.send_action_email(
+                to_email=client.email, subject=f"{title}: {inv.invoice_number}",
+                greeting_name=client.first_name or "", intro=body, details=details,
+                cta_label="View payments", cta_path="/client/payments", project=project,
+            )
+        except Exception:
+            logger.exception("Invoice email failed for %s", inv.invoice_number)
+
+    transaction.on_commit(email)
 
 
 def invoice_dict(inv: ProjectInvoice, *, lines=True, payments=False) -> dict:

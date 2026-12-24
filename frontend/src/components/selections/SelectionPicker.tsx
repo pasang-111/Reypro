@@ -1162,6 +1162,7 @@ export function SelectionPicker({
                             {l.unit_price > 0 && ` · ${formatMoney(l.unit_price * l.quantity)}`}
                           </div>
                         </div>
+                        {staffMode ? (
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -1183,6 +1184,9 @@ export function SelectionPicker({
                             +
                           </button>
                         </div>
+                        ) : (
+                          <span className="text-xs text-stone-500">Qty {l.quantity}</span>
+                        )}
                         {!readOnly && (
                           <button
                             type="button"

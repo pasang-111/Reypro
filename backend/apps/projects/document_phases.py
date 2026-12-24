@@ -104,7 +104,8 @@ def compute_access(stage_state: dict[str, tuple[str, str]]) -> tuple[set[str], s
         started = status != "pending"
         if done or override == "unlocked" or (override != "locked" and (prev_done or started)):
             accessible.add(key)
-        prev_done = done
+        if key not in ("window_selection", "sit"):  # hidden legacy stages never block
+            prev_done = done
     return accessible, released
 
 

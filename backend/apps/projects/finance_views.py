@@ -119,6 +119,9 @@ class ProjectInvoicesView(APIView):
         from apps.projects.invoicing import invoice_dict, open_invoice_for_phase
         phase = (request.data.get("phase") or "internal") if isinstance(request.data, dict) else "internal"
         issue = bool(request.data.get("issue", True)) if isinstance(request.data, dict) else True
+        from apps.projects.models import SelectionPhaseRun
+        if SelectionPhaseRun.objects.filter(project=project, phase=phase, client_signed_at__isnull=True).exists():
+            return Response({"detail": "The client has not signed this phase yet."}, status=400)
         try:
             inv = generate_invoice_from_variation(project, actor=request.user, stage_key=phase, issue=issue)
         except ValueError as e:

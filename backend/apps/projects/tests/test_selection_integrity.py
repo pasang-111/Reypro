@@ -188,14 +188,16 @@ class PhasePricingModeTests(SelectionIntegrityBase):
         self.assertEqual(phase_pricing_mode(self.project, "internal"), "package_priced")
         self.assertEqual(phase_pricing_mode(self.project, "windows"), "none")  # alias → sof
 
-    def test_non_priced_phase_blocks_upgrade_save(self):
-        """SOF is non-priced; matrix upgrade must be rejected on write."""
+    def test_sof_upgrade_is_priced(self):
+        """SOF is open and free, except items the package marks as upgrades."""
         r = self.api.post(
             f"/api/client/projects/{self.project.id}/selections/",
             {"catalog_product": self.prod_sof.id, "phase": "sof"},
             format="json",
         )
-        self.assertEqual(r.status_code, 422, r.data)
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data["price_state"], "upgrade")
+        self.assertEqual(r.data["unit_price"], "80.00")
 
     def test_non_priced_included_stores_zero(self):
         # Mark SOF product as included so it can be saved

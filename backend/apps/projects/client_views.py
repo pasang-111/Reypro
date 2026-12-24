@@ -1176,14 +1176,6 @@ class ClientProjectSelectionsView(APIView):
         if closed:
             return Response({"detail": f"This step is locked. {closed}"}, status=403)
 
-        if data.get("quantity") not in (None, ""):
-            try:
-                q = float(data.get("quantity"))
-                if q <= 0:
-                    return Response({"detail": "Quantity must be greater than 0."}, status=400)
-                item.quantity = q
-            except (TypeError, ValueError):
-                return Response({"detail": "Invalid quantity."}, status=400)
         if "colour" in data:
             item.colour = data.get("colour") or ""
         if "finish" in data:
@@ -1232,16 +1224,6 @@ class ClientProjectSelectionsView(APIView):
                     status=422,
                 )
             force_zero = phase_pricing_mode(project, item.phase) != "package_priced"
-            if force_zero and resolved.get("state") == "upgrade":
-                return Response(
-                    {
-                        "detail": (
-                            "This phase is non-priced; set the item to Included or Unavailable, "
-                            "or move it to a priced phase."
-                        )
-                    },
-                    status=422,
-                )
             apply_resolved_price(
                 item, resolved,
                 package_code=project_package(project) or "",
@@ -1387,21 +1369,11 @@ class ClientProjectSelectionsView(APIView):
             item.price_state = "quote_required"
             item.price_source = "custom"
         elif resolved is not None:
-            if force_zero and resolved.get("state") == "upgrade":
-                raise UnavailableForPackage(
-                    "This phase is non-priced; set the item to Included or Unavailable, "
-                    "or move it to a priced phase."
-                )
             apply_resolved_price(
                 item, resolved,
                 package_code=project_package(project) or "",
                 force_zero=force_zero,
             )
-        if data.get("quantity") not in (None, ""):
-            try:
-                item.quantity = data.get("quantity")
-            except Exception:
-                pass
         if sel_cat_id:
             item.selection_category_id = sel_cat_id
         elif data.get("phase"):
@@ -1513,7 +1485,6 @@ class ClientProjectSelectionsView(APIView):
                 # Refresh fields that may have changed (colour etc.)
                 same.colour = item.colour or same.colour
                 same.image_url = item.image_url or same.image_url
-                same.quantity = item.quantity or same.quantity
                 same.save()
                 return same
 

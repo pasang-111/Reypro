@@ -255,18 +255,8 @@ class ClientCartItemView(APIView):
         return project, item, None
 
     def patch(self, request, pk, item_id):
-        project, item, err = self._item(request, pk, item_id)
-        if err:
-            return err
-        try:
-            qty = Decimal(str(request.data.get("quantity")))
-        except Exception:
-            return Response({"detail": "quantity must be a number."}, status=status.HTTP_400_BAD_REQUEST)
-        if qty <= 0 or qty > 9999:
-            return Response({"detail": "quantity must be between 1 and 9999."}, status=status.HTTP_400_BAD_REQUEST)
-        item.quantity = qty
-        item.save(update_fields=["quantity", "updated_at"])
-        return Response(build_cart(project, request))
+        return Response({"detail": "Quantities are set by the office from your plans."},
+                        status=status.HTTP_403_FORBIDDEN)
 
     def delete(self, request, pk, item_id):
         project, item, err = self._item(request, pk, item_id)

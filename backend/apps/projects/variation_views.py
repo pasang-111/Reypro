@@ -44,7 +44,7 @@ class ProjectVariationView(APIView):
         if profile and profile.is_client and project.client_id != request.user.id:
             return Response({"detail": "Not found"}, status=404)
 
-        breakdown = variation_breakdown(project)
+        breakdown = variation_breakdown(project, request.query_params.get("phase") or None)
         vo = VariationOrder.objects.filter(project=project).order_by("-id").first()
         return Response({
             "breakdown": breakdown,

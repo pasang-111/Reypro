@@ -654,6 +654,8 @@ def _phase_pricing_mode_uncached(project, phase_key: str | None) -> str:
 
 def apply_resolved_price(item, resolved: dict, *, package_code: str | None = None, force_zero: bool = False) -> None:
     """Write resolver output onto a SelectionCategoryItem (mutates, does not save)."""
+    if item.price_source == "manual":
+        return  # the office set this price; never overwrite it
     state = (resolved or {}).get("state") or "unavailable"
     item.price_state = state
     item.price_source = (resolved or {}).get("source") or ""
@@ -663,15 +665,13 @@ def apply_resolved_price(item, resolved: dict, *, package_code: str | None = Non
     item.contract_version = int(cv) if cv is not None else None
     if package_code:
         item.package_code = package_code
-    if force_zero or state == "included" or state == "unavailable":
-        item.unit_price = 0 if state != "unavailable" else None
-        item.unit_price_ex_gst = 0 if state != "unavailable" else None
-        item.unit_gst = 0 if state != "unavailable" else None
-        if force_zero and state == "upgrade":
-            # Non-priced phase: keep state for badge but charge nothing
-            item.unit_price = 0
-            item.unit_price_ex_gst = 0
-            item.unit_gst = 0
+    # force_zero marks an open phase (SOF): free unless the package says "upgrade"
+    if force_zero and state != "upgrade":
+        state = item.price_state = "included"
+    if state in ("included", "unavailable"):
+        item.unit_price = 0 if state == "included" else None
+        item.unit_price_ex_gst = 0 if state == "included" else None
+        item.unit_gst = 0 if state == "included" else None
     else:
         inc = resolved.get("unit_price_inc_gst")
         item.unit_price = inc if inc is not None else 0
@@ -679,7 +679,7 @@ def apply_resolved_price(item, resolved: dict, *, package_code: str | None = Non
         item.unit_gst = resolved.get("gst")
 
 
-def variation_breakdown(project) -> dict[str, Any]:
+def variation_breakdown(project, phase: str | None = None) -> dict[str, Any]:
     """Colour + model upgrade totals for package_priced phases only.
 
     Non-priced phases (pricing_mode=none, e.g. SOF / windows) never contribute
@@ -708,6 +708,8 @@ def variation_breakdown(project) -> dict[str, Any]:
         lump = _money(getattr(pcs, "lump_sum_charged", None) or 0)
         if lump <= 0:
             continue
+        if phase and _colour_phase(pcs.colour_group) != phase:
+            continue
         colour_lines.append({
             "group": getattr(pcs.colour_group, "name", "") if pcs.colour_group_id else "",
             "colour": getattr(pcs.colour_finish, "name", "") if pcs.colour_finish_id else "",
@@ -724,10 +726,18 @@ def variation_breakdown(project) -> dict[str, Any]:
         phase_key = getattr(item, "phase", None) or (
             item.selection_category.phase if item.selection_category_id else None
         )
-        if phase_pricing_mode(project, phase_key) != "package_priced":
+        # Open phases (SOF) bill only package upgrades and office-set prices
+        if (phase_pricing_mode(project, phase_key) != "package_priced"
+                and item.price_state != "upgrade" and item.price_source != "manual"):
             continue
-        # Skip free-text / quote-required lines from auto totals
-        if getattr(item, "is_custom_item", False):
+        if item.selection_status == "cancelled":
+            continue
+        if phase:
+            from apps.projects.phase_utils import normalize_phase
+            if (normalize_phase(phase_key) or phase_key) != phase:
+                continue
+        # Custom / quote lines count only once the office has priced them
+        if item.is_custom_item and item.price_source != "manual":
             continue
         unit = _money(getattr(item, "unit_price", None) or 0)
         q = Decimal(str(getattr(item, "quantity", 1) or 1))
@@ -755,6 +765,13 @@ def variation_breakdown(project) -> dict[str, Any]:
         "locked": False,
         "message": "",
     }
+
+
+def _colour_phase(group) -> str:
+    """Which selection phase a colour group is billed with."""
+    from apps.projects.phase_utils import normalize_phase
+    category = group.categories.order_by("id").first() if group else None
+    return (normalize_phase(category.phase) if category else "") or "internal"
 
 
 def confirmed_colour_for_product(project, product):
@@ -1036,9 +1053,18 @@ def generate_invoice_from_variation(project, *, actor=None, stage_key: str = "",
 
     if gst_rate(project) is None and not force:
         raise ValueError("GST rate must be set (company Settings or this project contract override) before generating invoices.")
-    breakdown = variation_breakdown(project)
+    from apps.projects.phase_utils import STAGE_TO_PHASE
+    from apps.projects.models import ProjectInvoiceLine
+    breakdown = variation_breakdown(project, STAGE_TO_PHASE.get(stage_key, stage_key) or None)
     if breakdown.get("locked"):
         raise ValueError(breakdown.get("message") or "Contract required.")
+    # A colour charge is one-off: never bill it on a second invoice
+    billed = set(ProjectInvoiceLine.objects.filter(invoice__project=project, line_type="colour")
+                 .exclude(invoice__status="void").values_list("description", flat=True))
+    keep = [c for c in breakdown["colour_lines"] if f"Colour: {c['colour']} ({c['group']})" not in billed]
+    breakdown["colour_lines"] = keep
+    breakdown["colour_total"] = sum(c["lump_sum"] for c in keep)
+    breakdown["total_incl_gst"] = breakdown["colour_total"] + breakdown["model_total"]
     return create_invoice_from_breakdown(project, breakdown, actor=actor, stage_key=stage_key, issue=issue)
 
 

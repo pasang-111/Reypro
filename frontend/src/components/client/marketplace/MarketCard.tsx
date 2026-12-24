@@ -177,12 +177,7 @@ export function ChoiceActions({ p, colour, ...c }: ChoiceProps & { p: ProductCar
       </button>
       {c.selected && !c.approved && !c.locked && !c.loading && (
         <div className="flex items-center justify-between text-sm">
-          <div className="flex items-center gap-1">
-            <span className="mr-1 text-xs text-stone-500">Qty</span>
-            <button type="button" aria-label="Decrease quantity" disabled={c.quantity <= 1} onClick={() => c.onQuantity(c.quantity - 1)} className="h-8 w-8 rounded-lg border border-stone-200 disabled:opacity-40">−</button>
-            <span className="w-7 text-center tabular-nums">{c.quantity}</span>
-            <button type="button" aria-label="Increase quantity" onClick={() => c.onQuantity(c.quantity + 1)} className="h-8 w-8 rounded-lg border border-stone-200">+</button>
-          </div>
+          <span className="text-xs text-stone-500">Qty {c.quantity}, confirmed by the office</span>
           <button type="button" onClick={c.onRemove} className="text-xs text-rose-700 underline">Remove</button>
         </div>
       )}

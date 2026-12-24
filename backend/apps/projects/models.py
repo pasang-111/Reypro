@@ -22,6 +22,8 @@ class ProjectStage(models.TextChoices):
 
 
 STAGE_ORDER = [c.value for c in ProjectStage]
+# Stages the client sees. SIT and Window Selection are legacy rows and never block progress.
+ACTIVE_STAGE_ORDER = [k for k in STAGE_ORDER if k not in ("window_selection", "sit")]
 
 
 class SelectionPhase(models.TextChoices):
@@ -123,8 +125,8 @@ class ReyproProject(models.Model):
         prev = self.current_stage
         self.current_stage = to_stage
         try:
-            idx = STAGE_ORDER.index(to_stage)
-            self.progress_percent = min(100, int((idx + 1) / len(STAGE_ORDER) * 100))
+            idx = ACTIVE_STAGE_ORDER.index(to_stage)
+            self.progress_percent = min(100, int(idx / len(ACTIVE_STAGE_ORDER) * 100))
         except ValueError:
             pass
         self.is_bottleneck = False
@@ -151,16 +153,16 @@ class ReyproProject(models.Model):
             for s in self.approval_stages.all()
         }
         done = {"approved", "overridden"}
-        approved_count = sum(1 for k in STAGE_ORDER if statuses.get(k) in done)
-        percent = min(100, int(round(approved_count / max(len(STAGE_ORDER), 1) * 100)))
+        approved_count = sum(1 for k in ACTIVE_STAGE_ORDER if statuses.get(k) in done)
+        percent = min(100, int(round(approved_count / max(len(ACTIVE_STAGE_ORDER), 1) * 100)))
 
-        next_stage = STAGE_ORDER[-1]
-        for key in STAGE_ORDER:
+        next_stage = ACTIVE_STAGE_ORDER[-1]
+        for key in ACTIVE_STAGE_ORDER:
             if statuses.get(key) not in done:
                 next_stage = key
                 break
         else:
-            next_stage = STAGE_ORDER[-1]
+            next_stage = ACTIVE_STAGE_ORDER[-1]
 
         self.progress_percent = percent
         self.current_stage = next_stage

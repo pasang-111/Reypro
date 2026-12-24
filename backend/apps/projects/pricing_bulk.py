@@ -430,6 +430,13 @@ def annotate_catalog_rows(project, products, rows, colour: str | None = None, ph
             row["finish_options"] = opts
             if opts:
                 row["colour_options"] = [f["name"] for f in opts]
+            if ctx.active:  # SOF upgrade beyond the inclusion package
+                found = ctx.resolve_model_price(prod, colour_name=colour)
+                if (found.get("state") or found.get("status")) == "upgrade":
+                    price = found.get("unit_price")
+                    row.update({"state": "upgrade", "badge": "upgrade", "effective_state": "upgrade",
+                                "inclusion": "upgrade", "is_upgrade": True,
+                                "unit_price": price, "price_inc_gst": price})
             continue
 
         confirmed = ctx.confirmed_colour(prod)

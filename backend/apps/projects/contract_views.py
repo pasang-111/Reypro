@@ -239,7 +239,7 @@ class ContractAmendmentApplyView(APIView):
                         flagged.append(item.id)
                         item.line_notes = (item.line_notes or "") + " [FLAGGED: unavailable after amendment]"
                         item.save(update_fields=["line_notes"])
-                    elif r.get("unit_price_inc_gst") is not None:
+                    elif r.get("unit_price_inc_gst") is not None and item.price_source != "manual":
                         item.unit_price = r["unit_price_inc_gst"]
                         item.save(update_fields=["unit_price"])
 

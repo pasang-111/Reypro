@@ -24,6 +24,7 @@ const NAV: NavItem[] = [
   { href: "/admin/colours", label: "Colours", icon: "🎨", roles: ["admin", "coordinator", "office"] },
   { href: "/admin/workflows", label: "Workflows", icon: "🔄", roles: ["admin", "office"] },
   { href: "/admin/approvals", label: "Approvals", icon: "✅", roles: ["admin", "office", "supervisor", "coordinator"] },
+  { href: "/admin/pricing", label: "Pricing", icon: "🧮", roles: ["admin", "office"] },
   { href: "/admin/invoices", label: "Invoices", icon: "💳", roles: ["admin", "office"] },
   { href: "/admin/deadlines", label: "Deadlines", icon: "📅", roles: ["admin", "office"] },
   { href: "/admin/brands", label: "Brands", icon: "🏷️", roles: ["admin"] },

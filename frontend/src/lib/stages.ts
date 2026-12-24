@@ -60,9 +60,9 @@ export const SELECTION_PHASE_META: Record<
     short: "SOF",
     accent: "#0ea5e9",
     icon: "🏠",
-    blurb: "External finishes, cladding, roof, windows, glazing and entry selections — included in tender",
+    blurb: "External finishes, cladding, roof, windows, glazing and entry selections — upgrades beyond your inclusions are priced",
     route: "/client/marketplace/sof",
-    pricingMode: "none",
+    pricingMode: "package_priced",
   },
   internal: {
     label: "Internal",

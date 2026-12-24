@@ -41,9 +41,9 @@ def refresh_upgrade_flags(run: SelectionPhaseRun) -> SelectionPhaseRun:
             has_up = True
             break
     # colour lump sums
-    bd = variation_breakdown(run.project)
+    bd = variation_breakdown(run.project, run.phase)
     colour_total = Decimal(str(bd.get("colour_total") or 0))
-    if phase_pricing_mode(run.project, run.phase) == "package_priced" and colour_total > 0:
+    if colour_total > 0:
         has_up = True
     run.has_upgrades = has_up
     run.skip_invoice = not has_up
@@ -173,6 +173,10 @@ def office_approve_for_signature(project, phase: str, notes: str = "", actor=Non
     from apps.projects.models import VariationOrder
 
     run = get_or_create_run(project, phase)
+    unpriced = list(_lines(project, phase).exclude(selection_status="cancelled")
+                    .filter(unit_price__isnull=True).values_list("name", flat=True)[:5])
+    if unpriced:
+        raise ValueError(f"Set a price first (Admin → Pricing) for: {', '.join(unpriced)}")
     refresh_upgrade_flags(run)
 
     with transaction.atomic():
@@ -202,7 +206,7 @@ def office_approve_for_signature(project, phase: str, notes: str = "", actor=Non
                 project=project,
                 title=f"Upgrade variation — {phase}",
                 description=notes or f"Client upgrades for {phase}",
-                cost_delta=Decimal(str(variation_breakdown(project).get("total_incl_gst") or 0)),
+                cost_delta=Decimal(str(variation_breakdown(project, phase).get("total_incl_gst") or 0)),
                 status="SENT_TO_CLIENT",
                 created_by=actor,
             )

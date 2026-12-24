@@ -295,6 +295,7 @@ export default function OfficeDashboardPage() {
               { href: "/admin/products", label: "Product catalogue", icon: "▣" },
               { href: "/admin/categories", label: "Categories by phase", icon: "☰" },
               { href: "/admin/packages", label: "Inclusion packages", icon: "◆" },
+              { href: "/admin/pricing", label: "Pricing", icon: "#" },
               { href: "/admin/invoices", label: "Invoices & payments", icon: "$" },
               { href: "/admin/brands", label: "Companies", icon: "⬡" },
             ].map((a) => (

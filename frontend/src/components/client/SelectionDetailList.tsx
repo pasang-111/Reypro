@@ -182,10 +182,7 @@ export function SelectionDetailList({ items }: { items: SelectionItem[] }) {
 
       <div className="mt-4 space-y-8">
         {groups.map(({ phase, list }) => {
-          const spend =
-            phase === "sof"
-              ? 0
-              : list.reduce((s, it) => s + (Number(it.unit_price) || 0) * Number(it.quantity || 1), 0);
+          const spend = list.reduce((s, it) => s + (Number(it.unit_price) || 0) * Number(it.quantity || 1), 0);
           const approved = list.filter((i) => i.is_approved).length;
           return (
             <div key={phase}>
@@ -195,7 +192,7 @@ export function SelectionDetailList({ items }: { items: SelectionItem[] }) {
                 </h4>
                 <span className="text-[11px] font-bold text-[var(--rc-muted-2)]">
                   {list.length} item{list.length === 1 ? "" : "s"} · {approved} approved
-                  {phase === "sof" ? " · Included in tender" : spend > 0 ? ` · ${formatMoney(spend)}` : ""}
+                  {spend > 0 ? ` · ${formatMoney(spend)} upgrades` : phase === "sof" ? " · Included in tender" : ""}
                 </span>
               </div>
               <ul className="space-y-3">

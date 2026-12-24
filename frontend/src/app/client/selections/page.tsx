@@ -206,8 +206,7 @@ export default function ClientSelectionsOverviewPage() {
       if (!map[phase]) map[phase] = { total: 0, approved: 0, spend: 0 };
       map[phase].total += 1;
       if (item.is_approved) map[phase].approved += 1;
-      const isSof = phase === "sof" || (phase as string) === "sof_external";
-      if (!isSof && item.unit_price != null) {
+      if (item.unit_price != null) {
         map[phase].spend +=
           Number(item.unit_price) * Number(item.quantity || 1);
       }
@@ -430,10 +429,10 @@ export default function ClientSelectionsOverviewPage() {
                       {focusCounts.approved
                         ? ` · ${focusCounts.approved} approved`
                         : ""}
-                      {!isSof && focusCounts.spend > 0
+                      {focusCounts.spend > 0
                         ? ` · ${formatMoney(focusCounts.spend)} upgrades`
                         : ""}
-                      {isSof ? " · Included in tender" : ""}
+                      {isSof && !focusCounts.spend ? " · Included in tender" : ""}
                     </p>
                   )}
 

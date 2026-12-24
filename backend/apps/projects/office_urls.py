@@ -12,6 +12,7 @@ from .catalogue_views import (
     QuickProductView, CopyPackageView,
 )
 from .selection_lifecycle_views import SelectionLifecycleView
+from .invoice_admin import PricingDeskView, PricingLineView
 from .colour_views import ColourGroupViewSet, ColourFinishViewSet
 from .invoice_views import (
     OfficeInvoiceListView, OfficeInvoiceDetailView, OfficeInvoiceActionView, BillableProjectsView,
@@ -57,6 +58,8 @@ urlpatterns = [
     path("preview-as-package/", PreviewAsPackageView.as_view()),
     path("costing/variants/<int:variant_id>/", CostingPanelView.as_view()),
     path("projects/<int:pk>/variation/", ProjectVariationView.as_view()),
+    path("projects/<int:pk>/pricing/", PricingDeskView.as_view()),
+    path("projects/<int:pk>/pricing/<int:line_id>/", PricingLineView.as_view()),
     path("projects/<int:pk>/selection-lifecycle/", SelectionLifecycleView.as_view()),
     path("projects/<int:pk>/variation/sign/", VariationSignView.as_view()),
     path("projects/<int:pk>/variation/countersign/", VariationCountersignView.as_view()),

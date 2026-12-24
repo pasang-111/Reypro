@@ -35,6 +35,7 @@ from apps.projects.models import (
     SelectionImage,
     StageUpdate,
     STAGE_ORDER,
+    ACTIVE_STAGE_ORDER,
 )
 from apps.projects.serializers import (
     ReyproProjectListSerializer,
@@ -592,7 +593,7 @@ class StageReviewView(APIView):
             return True, None
         if idx <= 0:
             return True, None
-        prior_keys = STAGE_ORDER[:idx]
+        prior_keys = [k for k in STAGE_ORDER[:idx] if k in ACTIVE_STAGE_ORDER]
         rows = {
             s.stage_key: s.status
             for s in ApprovalStage.objects.filter(project=project, stage_key__in=prior_keys)
@@ -607,8 +608,9 @@ class StageReviewView(APIView):
     def _next_stage(self, stage_key: str) -> str:
         try:
             idx = STAGE_ORDER.index(stage_key)
-            if idx + 1 < len(STAGE_ORDER):
-                return STAGE_ORDER[idx + 1]
+            later = [k for k in STAGE_ORDER[idx + 1:] if k in ACTIVE_STAGE_ORDER]
+            if later:
+                return later[0]
         except ValueError:
             pass
         return stage_key
@@ -2330,8 +2332,14 @@ class ProjectSelectionBulkView(APIView):
                                     f"Colour '{line.get('colour')}' is not a catalogue finish for this product."
                                 )
                         force_zero = phase_pricing_mode(project, phase) != "package_priced"
+                        upgrade = None
                         if force_zero:
-                            # SOF / non-priced phase: every product, colour and finish is INCLUDED.
+                            found = price_ctx.resolve(pid, variant=variant_obj, colour=colour_obj)
+                            upgrade = found if found.get("state") == "upgrade" else None
+                        if upgrade:
+                            resolved = upgrade
+                        elif force_zero:
+                            # SOF: every product, colour and finish is open, free unless an upgrade.
                             resolved = {
                                 "state": "included", "unit_price_inc_gst": 0.0, "ex_gst": 0.0, "gst": 0.0,
                                 "source": "phase_included", "rule_id": None,

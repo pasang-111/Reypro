@@ -6,6 +6,7 @@ import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { ProgressRing } from "@/components/ProgressTimeline";
 import { swrFetch, formatMoney, cn, peekCache, storeCache } from "@/lib/api";
 import { pickProject, getActiveProjectId } from "@/lib/stages";
+import { gateFor, isDone } from "@/lib/workflow";
 import {
   STAGE_LABELS,
   STAGE_ORDER,
@@ -30,6 +31,18 @@ const STAGE_ICONS: Record<string, string> = {
   practical_completion: "🏁",
   handover: "🔑",
 };
+
+/** A journey step: a link when unlocked, a shaking padlock button when locked. */
+function PathStep({ href, label, onLocked, children }: {
+  href: string; label: string; onLocked: () => void; children: React.ReactNode;
+}) {
+  const style = "group flex flex-col items-center gap-2";
+  return href ? (
+    <Link href={href} aria-label={label} className={`${style} cursor-pointer`}>{children}</Link>
+  ) : (
+    <button type="button" onClick={onLocked} aria-label={label} className={`${style} cursor-not-allowed`}>{children}</button>
+  );
+}
 
 export default function ClientHomePage() {
   // Seed from SWR cache (warmed at login) so the first paint is real content, not "Loading…"
@@ -174,6 +187,9 @@ export default function ClientHomePage() {
       : project?.selection_items || [];
   const slug = project ? projectSlug(project.id, project.title) : "";
 
+  const stageRows: { stage_key: string; status?: string }[] = (project as any)?.approval_stages || [];
+  const gate = gateFor(project as any);
+
   function handleLockedClick(key: string) {
     setShakeKey(key);
     setTimeout(() => setShakeKey(null), 450);
@@ -284,28 +300,23 @@ export default function ClientHomePage() {
           <div className="overflow-x-auto pb-4 no-scrollbar">
             <div className="flex min-w-max items-center gap-0 px-2">
               {STAGE_ORDER.map((key, i) => {
-                const status =
-                  i < currentIdx
-                    ? "completed"
-                    : i === currentIdx
-                    ? "current"
-                    : "locked";
+                // Status comes from the approvals themselves, not a single "current stage"
+                const done = isDone(stageRows.find((r) => r.stage_key === key)?.status);
+                const status = done
+                  ? "completed"
+                  : !gate[key]?.unlocked
+                  ? "locked"
+                  : "current";
                 const label = STAGE_LABELS[key];
                 const icon = STAGE_ICONS[key] || "•";
                 const isLocked = status === "locked";
 
                 return (
                   <div key={key} className="flex items-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isLocked) handleLockedClick(key);
-                      }}
-                      className={cn(
-                        "group flex flex-col items-center gap-2",
-                        isLocked ? "cursor-not-allowed" : "cursor-default"
-                      )}
-                      aria-label={`${label} — ${status}`}
+                    <PathStep
+                      href={isLocked ? "" : `/client/projects/${slug}/stages/${key}`}
+                      label={`${label}: ${status}`}
+                      onLocked={() => handleLockedClick(key)}
                     >
                       <div
                         className={cn(
@@ -328,12 +339,12 @@ export default function ClientHomePage() {
                       >
                         {label}
                       </span>
-                    </button>
+                    </PathStep>
                     {i < STAGE_ORDER.length - 1 && (
                       <div
                         className={cn(
                           "mx-1 h-1.5 w-8 rounded-full sm:w-10",
-                          i < currentIdx
+                          done
                             ? "bg-[var(--rc-green)]"
                             : "bg-[var(--rc-border)]"
                         )}
@@ -345,7 +356,7 @@ export default function ClientHomePage() {
             </div>
           </div>
           <p className="mt-2 text-center text-xs font-medium text-[var(--rc-muted)]">
-            Complete the current stage to unlock the next. Locked stages stay locked until ready.
+            Tap any unlocked step to open it. Locked steps open once the one before is approved.
           </p>
         </section>
       )}

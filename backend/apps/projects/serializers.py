@@ -12,6 +12,7 @@ from .models import (
     CatalogProduct,
     CatalogProductImage,
     STAGE_ORDER,
+    ACTIVE_STAGE_ORDER,
 )
 from apps.brands.serializers import CompanyBrandSerializer
 from apps.brands.models import CompanyBrand
@@ -445,12 +446,12 @@ class ReyproProjectListSerializer(serializers.ModelSerializer):
 
     def get_stage_index(self, obj):
         try:
-            return STAGE_ORDER.index(obj.current_stage)
+            return ACTIVE_STAGE_ORDER.index(obj.current_stage)
         except ValueError:
             return 0
 
     def get_total_stages(self, obj):
-        return len(STAGE_ORDER)
+        return len(ACTIVE_STAGE_ORDER)
 
     def get_progress_percent(self, obj):
         """Live progress from approval stages so the bar is never stuck at seed 42%."""
@@ -461,8 +462,8 @@ class ReyproProjectListSerializer(serializers.ModelSerializer):
         if not statuses:
             return obj.progress_percent or 0
         done = {"approved", "overridden"}
-        approved_count = sum(1 for k in STAGE_ORDER if statuses.get(k) in done)
-        return min(100, int(round(approved_count / max(len(STAGE_ORDER), 1) * 100)))
+        approved_count = sum(1 for k in ACTIVE_STAGE_ORDER if statuses.get(k) in done)
+        return min(100, int(round(approved_count / max(len(ACTIVE_STAGE_ORDER), 1) * 100)))
 
     def get_stage_gate(self, obj):
         """Sequential unlock map for CheckpointRail / JourneyPath."""
@@ -470,7 +471,7 @@ class ReyproProjectListSerializer(serializers.ModelSerializer):
         gate = {}
         prev_done = True
         prev_key = None
-        for key in STAGE_ORDER:
+        for key in ACTIVE_STAGE_ORDER:
             row = statuses.get(key)
             status = row.status if row else "pending"
             is_done = status in ("approved", "overridden")
@@ -491,12 +492,12 @@ class ReyproProjectListSerializer(serializers.ModelSerializer):
     def get_timeline(self, obj):
         stages_map = {s.stage_key: s for s in obj.approval_stages.all()}
         try:
-            current_idx = STAGE_ORDER.index(obj.current_stage)
+            current_idx = ACTIVE_STAGE_ORDER.index(obj.current_stage)
         except ValueError:
             current_idx = 0
         out = []
         labels = dict(ReyproProject._meta.get_field("current_stage").choices)
-        for i, key in enumerate(STAGE_ORDER):
+        for i, key in enumerate(ACTIVE_STAGE_ORDER):
             st = stages_map.get(key)
             if i < current_idx:
                 status = "completed"

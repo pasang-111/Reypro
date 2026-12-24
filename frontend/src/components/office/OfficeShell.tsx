@@ -28,6 +28,7 @@ const NAV: NavItem[] = [
   { href: "/admin/contracts", label: "Contracts", icon: "▤", section: "Contracts" },
   { href: "/admin/workflows", label: "Workflow Builder", icon: "⇄", section: "Contracts" },
   // Finance & ops (M10/M11)
+  { href: "/admin/pricing", label: "Pricing", icon: "#", section: "Finance" },
   { href: "/admin/invoices", label: "Invoices & Payments", icon: "$", section: "Finance" },
   { href: "/admin/deadlines", label: "Deadlines & Claims", icon: "◷", section: "Finance" },
   { href: "/admin/suppliers", label: "Suppliers", icon: "◎", section: "Procurement" },

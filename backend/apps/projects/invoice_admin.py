@@ -1,217 +1,118 @@
-"""
-invoice_admin.py – Admin-only quantity update + invoice generation.
+"""Office-only pricing desk: admin sets quantity and unit price (GST inclusive) per line.
 
-Client never sets quantity. Admin sets qty from house/location/contract data,
-then generates the invoice. Same totals appear on client and admin portals.
+A price typed by the office is stored with price_source="manual" so that automatic
+re-pricing (colour change, contract amendment) never overwrites it.
 """
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_HALF_UP
-from rest_framework import status
-from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticated
-from rest_framework.response import Response
-from django.shortcuts import get_object_or_404
 
-from apps.projects.models import (
-    ReyproProject,
-    SelectionCategoryItem,
-    ProjectInvoice,
-    ProjectInvoiceLine,
-    ProjectColourSelection,
+from django.shortcuts import get_object_or_404
+from rest_framework import permissions
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.projects.models import ReyproProject, SelectionCategoryItem, SelectionPhaseRun
+from apps.projects.office_views import IsOffice
+from apps.projects.phase_utils import normalize_phase
+from apps.projects.pricing import (
+    apply_resolved_price, gst_rate, resolve_selection, split_gst, variation_breakdown,
 )
 
-
 CENT = Decimal("0.01")
+PHASES = ("sof", "internal")
+EDITABLE = ("", "draft", "submitted", "changes_required")
 
 
-def _money(v) -> Decimal:
-    if v is None:
-        return Decimal("0")
-    return Decimal(str(v)).quantize(CENT, rounding=ROUND_HALF_UP)
-
-
-def _is_office(user) -> bool:
-    role = getattr(user, "role", None) or getattr(user, "user_type", None) or ""
-    return str(role).lower() in ("admin", "office", "coordinator", "staff", "superuser") or user.is_staff
-
-
-@api_view(["PATCH"])
-@permission_classes([IsAuthenticated])
-def update_selection_line_qty(request, project_id: int, line_id: int):
-    """
-    PATCH /api/office/projects/<project_id>/selection-lines/<line_id>/qty/
-    Body: { "quantity": 12.5 }
-
-    Admin sets the real quantity. Client cannot call this.
-    Re-prices the line from the active contract + matrix.
-    """
-    if not _is_office(request.user):
-        return Response({"detail": "Forbidden – office only"}, status=status.HTTP_403_FORBIDDEN)
-
-    project = get_object_or_404(ReyproProject, id=project_id)
-    line = get_object_or_404(SelectionCategoryItem, id=line_id, project=project)
-
-    raw = request.data.get("quantity")
+def _number(raw):
     try:
-        qty = _money(raw)
-        if qty < 0:
-            raise ValueError("negative")
+        value = Decimal(str(raw)).quantize(CENT, rounding=ROUND_HALF_UP)
     except Exception:
-        return Response({"detail": "Invalid quantity"}, status=status.HTTP_400_BAD_REQUEST)
-
-    line.quantity = qty
-
-    # Re-price using server authority
-    from apps.projects.pricing import resolve_selection, apply_resolved_price
-    variant = getattr(line, "catalog_variant", None) or getattr(line, "variant", None)
-    product = getattr(line, "catalog_product", None) or getattr(line, "product", None)
-    resolved = resolve_selection(project, product=product, variant=variant, qty=qty)
-    apply_resolved_price(line, resolved, force_zero=False)
-    line.save()
-
-    unit = getattr(line, "unit_price", None) or getattr(line, "unit_price_inc_gst", None)
-    line_total = _money(qty) * _money(unit) if unit is not None else Decimal("0")
-
-    return Response({
-        "id": line.id,
-        "quantity": float(line.quantity),
-        "unit_price_inc_gst": float(unit) if unit is not None else None,
-        "line_total_inc_gst": float(line_total),
-        "price_state": getattr(line, "price_state", "") or resolved.get("state"),
-    })
+        return None
+    return value if value.is_finite() and 0 <= value <= Decimal("9999999") else None
 
 
-@api_view(["POST"])
-@permission_classes([IsAuthenticated])
-def generate_admin_invoice(request, project_id: int):
-    """
-    POST /api/office/projects/<project_id>/generate-invoice/
-    Body (optional): { "phase": "internal", "force": false }
+def _phase(item) -> str:
+    return normalize_phase(item.phase) or item.phase or "internal"
 
-    Uses the quantities already set by admin on selection lines.
-    Adds colour-group lump sums once.
-    GST from contract override or company setting.
-    """
-    if not _is_office(request.user):
-        return Response({"detail": "Forbidden – office only"}, status=status.HTTP_403_FORBIDDEN)
 
-    project = get_object_or_404(ReyproProject, id=project_id)
-    phase = (request.data.get("phase") or "").strip()
-    force = bool(request.data.get("force", False))
+def _payload(project):
+    from apps.projects.invoicing import open_invoice_for_phase
 
-    from apps.projects.pricing import (
-        variation_breakdown,
-        gst_rate,
-        active_contract,
-        generate_invoice_from_variation,
-    )
+    runs = {r.phase: r for r in SelectionPhaseRun.objects.filter(project=project)}
+    items = list(SelectionCategoryItem.objects.filter(project=project)
+                 .exclude(selection_status="cancelled").order_by("id"))
+    phases = []
+    for key in PHASES:
+        run = runs.get(key)
+        invoice = open_invoice_for_phase(project, key)
+        lines = [{
+            "id": i.id, "name": i.name, "colour": i.colour or i.finish or "",
+            "location": i.location or "", "quantity": float(i.quantity or 1),
+            "unit_price": None if i.unit_price is None else float(i.unit_price),
+            "manual": i.price_source == "manual",
+        } for i in items if _phase(i) == key]
+        bd = variation_breakdown(project, key)
+        phases.append({
+            "phase": key, "status": run.status if run else "draft", "lines": lines,
+            "editable": invoice is None and (run.status if run else "") in EDITABLE,
+            "signed": bool(run and run.client_signed_at),
+            "colour_lines": bd.get("colour_lines") or [], "total": bd.get("total_incl_gst") or 0,
+            "invoice_number": invoice.invoice_number if invoice else "",
+        })
+    return {"project": project.title, "contract_ready": not variation_breakdown(project).get("locked"),
+            "gst_ready": gst_rate(project) is not None, "phases": phases}
 
-    contract = active_contract(project)
-    if contract is None and not force:
-        return Response(
-            {"detail": "No active contract – cannot generate invoice"},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
 
-    # Prefer the existing high-level helper if present
-    try:
-        invoice = generate_invoice_from_variation(
-            project,
-            actor=request.user,
-            stage_key=phase,
-            force=force,
-        )
-        if invoice is not None:
-            return Response({
-                "id": invoice.id,
-                "status": invoice.status,
-                "total_inc_gst": float(getattr(invoice, "total_inc_gst", 0) or 0),
-                "message": "Invoice generated from selection variation",
-            })
-    except TypeError:
-        pass  # older signature – fall through to local implementation
-    except Exception as exc:
-        if not force:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+class PricingDeskView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsOffice]
 
-    # Local implementation (guaranteed path)
-    breakdown = variation_breakdown(project)
-    lines = breakdown.get("lines") or breakdown.get("items") or []
-    if phase:
-        lines = [l for l in lines if (l.get("phase") or "") == phase]
+    def get(self, request, pk):
+        return Response(_payload(get_object_or_404(ReyproProject, pk=pk)))
 
-    rate = gst_rate(project) or Decimal("0")
-    invoice = ProjectInvoice.objects.create(
-        project=project,
-        status="draft",
-        created_by=request.user if hasattr(ProjectInvoice, "created_by") else None,
-        notes=f"Admin generated – phase={phase or 'all'}",
-    )
 
-    total_inc = Decimal("0")
-    for row in lines:
-        qty = _money(row.get("quantity") or 0)
-        unit = _money(row.get("unit_price_inc_gst") or row.get("unit_price") or 0)
-        state = (row.get("state") or row.get("price_state") or "").lower()
-        if state == "included":
-            unit = Decimal("0")
-        line_total = (qty * unit).quantize(CENT)
-        total_inc += line_total
+class PricingLineView(APIView):
+    """PATCH {quantity?, unit_price?, reset?}. reset=true returns to the contract price."""
 
-        ProjectInvoiceLine.objects.create(
-            invoice=invoice,
-            description=row.get("description") or row.get("product_name") or row.get("name") or "Selection",
-            quantity=qty,
-            unit_price_inc_gst=unit,
-            line_total_inc_gst=line_total,
-        )
+    permission_classes = [permissions.IsAuthenticated, IsOffice]
 
-    # Colour lump-sums (once per group)
-    lumps = breakdown.get("colour_lumps") or []
-    if not lumps:
-        for pcs in ProjectColourSelection.objects.filter(project=project).select_related("colour_group"):
-            amt = _money(pcs.lump_sum_charged)
-            if amt > 0:
-                lumps.append({"group_name": pcs.colour_group.name, "amount": float(amt)})
+    def patch(self, request, pk, line_id):
+        from apps.projects.invoicing import open_invoice_for_phase
+        from apps.projects.selection_lifecycle import get_or_create_run, refresh_upgrade_flags
 
-    for lump in lumps:
-        amt = _money(lump.get("amount") or 0)
-        if amt <= 0:
-            continue
-        total_inc += amt
-        ProjectInvoiceLine.objects.create(
-            invoice=invoice,
-            description=f"Colour group – {lump.get('group_name') or 'Finish'}",
-            quantity=Decimal("1"),
-            unit_price_inc_gst=amt,
-            line_total_inc_gst=amt,
-        )
+        project = get_object_or_404(ReyproProject, pk=pk)
+        line = get_object_or_404(SelectionCategoryItem, pk=line_id, project=project)
+        run = get_or_create_run(project, _phase(line))
+        if run.status not in EDITABLE or open_invoice_for_phase(project, run.phase):
+            return Response({"detail": "This phase is already signed, awaiting signature or invoiced. "
+                                       "Request changes or void the invoice first."}, status=409)
+        data = request.data
+        before = {"quantity": str(line.quantity), "unit_price": str(line.unit_price)}
 
-    if rate > 0:
-        ex = (total_inc / (1 + rate)).quantize(CENT)
-        gst = total_inc - ex
-    else:
-        ex = total_inc
-        gst = Decimal("0")
+        if "quantity" in data:
+            qty = _number(data["quantity"])
+            if not qty:
+                return Response({"detail": "Quantity must be more than 0."}, status=400)
+            line.quantity = qty
 
-    invoice.total_inc_gst = total_inc
-    if hasattr(invoice, "total_ex_gst"):
-        invoice.total_ex_gst = ex
-    if hasattr(invoice, "gst_amount"):
-        invoice.gst_amount = gst
-    if hasattr(invoice, "gst_rate"):
-        invoice.gst_rate = rate
-    invoice.status = "issued"
-    invoice.save()
+        if data.get("reset"):
+            line.price_source = ""
+            resolved = resolve_selection(project, product=line.catalog_product,
+                                         colour=line.colour_finish, qty=line.quantity)
+            apply_resolved_price(line, resolved)
+        elif "unit_price" in data:
+            price = _number(data["unit_price"])
+            if price is None:
+                return Response({"detail": "Enter a price of 0 or more, including GST."}, status=400)
+            parts = split_gst(price, gst_rate(project))
+            line.unit_price = price
+            line.unit_price_ex_gst, line.unit_gst = parts["ex_gst"], parts["gst"]
+            line.price_state = "upgrade" if price > 0 else "included"
+            line.price_source = "manual"
 
-    return Response({
-        "id": invoice.id,
-        "status": invoice.status,
-        "total_inc_gst": float(total_inc),
-        "total_ex_gst": float(ex),
-        "gst_amount": float(gst),
-        "gst_rate": float(rate),
-        "line_count": invoice.lines.count() if hasattr(invoice, "lines") else None,
-        "message": "Invoice generated",
-    })
+        line.save()
+        refresh_upgrade_flags(run)
+        from apps.projects.invoicing import _audit
+        _audit(request.user, "selection.price", line, before=before,
+               after={"quantity": str(line.quantity), "unit_price": str(line.unit_price)})
+        return Response(_payload(project))

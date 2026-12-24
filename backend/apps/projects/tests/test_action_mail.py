@@ -30,7 +30,6 @@ class ActionMailTests(CartBase):
         added = self.add(self.sink)
         self.assert_both(added)
         url = f"{self.base}/cart/{added.data['added']['id']}/"
-        self.assert_both(self.api.patch(url, {"quantity": 3}, format="json"))
         self.assert_both(self.api.delete(url))
 
     def test_submit_and_every_stage_review(self):

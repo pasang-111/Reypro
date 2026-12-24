@@ -87,9 +87,7 @@ class CartTests(CartBase):
     def test_quantity_and_remove(self):
         item_id = self.add(self.sink).data["added"]["id"]
         r = self.api.patch(f"{self.base}/cart/{item_id}/", {"quantity": 3}, format="json")
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(SelectionCategoryItem.objects.get(pk=item_id).quantity, Decimal("3"))
-        self.assertEqual(self.api.patch(f"{self.base}/cart/{item_id}/", {"quantity": 0}, format="json").status_code, 400)
+        self.assertEqual(r.status_code, 403)  # office sets quantity
         r = self.api.delete(f"{self.base}/cart/{item_id}/")
         self.assertEqual(r.data["totals"]["count"], 0)
 
