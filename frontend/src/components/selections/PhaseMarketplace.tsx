@@ -107,10 +107,13 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
         : null;
   const nonPriced = phasePricingMode(phase) === "none";
   // Prefer API-annotated state (package matrix). SOF is always free / included.
-  const state = nonPriced
+  // SOF is open and free, except what the server marks as an upgrade
+  const sofUpgrade = String((p as any).effective_state || p.state || "").toLowerCase() === "upgrade";
+  const free = nonPriced && !sofUpgrade;
+  const state = free
     ? "included"
     : ((p as any).effective_state || p.state || (p.is_upgrade ? "upgrade" : "included")).toLowerCase();
-  const inclusion = nonPriced
+  const inclusion = free
     ? "included"
     : state === "upgrade"
       ? "upgrade"
@@ -118,7 +121,7 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
         ? "unavailable"
         : "included";
   // SOF: free. Internal: matrix price (upgrade amount or included null).
-  const price = nonPriced ? null : resolvedPrice;
+  const price = free ? null : resolvedPrice;
   const rawImages = Array.isArray((p as any).images) ? (p as any).images : [];
   const images = rawImages
     .map((im: any, i: number) => {
@@ -164,7 +167,7 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
     activeColour: (p as any).confirmed_colour?.name || finishNames[0],
     inclusion,
     upgradePrice: inclusion === "upgrade" && price ? price : undefined,
-    colourUpgrade: !nonPriced && (p as any).colour_state === "upgrade" ? Number((p as any).colour_lump_sum || 0) : undefined,
+    colourUpgrade: (p as any).colour_state === "upgrade" ? Number((p as any).colour_lump_sum || 0) : undefined,
     sku: p.sku || "",
     unit: p.unit || "ea",
     specs: p.description ? [String(p.description).slice(0, 160)] : undefined,
