@@ -1,6 +1,8 @@
 """
 Invoice lifecycle for client upgrade variations (§10 step 6).
 
+  client signs → Approved Docs stage approved → invoice issued
+
   generate (draft) → issue (pending) → payments → partially_paid → paid
                                     ↘ void (with reason; payments must net to 0)
 
@@ -22,7 +24,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from apps.projects.models import (
-    AuditLog, ProjectInvoice, ProjectInvoiceLine, ProjectInvoicePayment,
+    ApprovalStage, AuditLog, ProjectInvoice, ProjectInvoiceLine, ProjectInvoicePayment,
     SelectionCategoryItem, SelectionPhaseRun, SystemSetting,
 )
 
@@ -154,6 +156,66 @@ def create_invoice_from_breakdown(project, breakdown: dict, *, actor=None, stage
             if attempt == 4:
                 raise
     raise InvoiceError("Could not allocate an invoice number.")
+
+
+def approved_docs_done(project) -> bool:
+    """Upgrades are billed only once the Approved Docs stage is approved."""
+    return ApprovalStage.objects.filter(
+        project=project, stage_key="approved_docs", status__in=("approved", "overridden")).exists()
+
+
+def invoice_signed_phases(project, *, actor=None, phase: str = "") -> list:
+    """Invoice every signed, unbilled upgrade phase (or just `phase`), if Approved Docs is done.
+
+    A failure never undoes the approval or signature: it is audited and the phase
+    stays in the office "waiting for an invoice" list.
+    """
+    if not approved_docs_done(project):
+        return []
+    from apps.projects.pricing import generate_invoice_from_variation
+
+    runs = SelectionPhaseRun.objects.filter(
+        project=project, status="approved", has_upgrades=True, skip_invoice=False,
+        invoice__isnull=True, client_signed_at__isnull=False,
+    ).order_by("-phase")  # sof before internal
+    if phase:
+        runs = runs.filter(phase=phase)
+
+    created = []
+    for run in runs:
+        try:
+            with transaction.atomic():
+                inv = generate_invoice_from_variation(project, actor=actor, stage_key=run.phase)
+        except ValueError as e:
+            logger.exception("No automatic invoice for project %s phase %s", project.pk, run.phase)
+            AuditLog.objects.create(
+                actor=actor if getattr(actor, "is_authenticated", False) else None,
+                project=project, action="INVOICE_AUTO_FAILED", entity_type="selection_phase",
+                entity_id=str(run.pk), after={"phase": run.phase}, reason=str(e)[:300],
+            )
+            continue
+        run.invoice, run.status = inv, "awaiting_payment"
+        run.save(update_fields=["invoice", "status", "updated_at"])
+        _phase_lines(project, run.phase).filter(is_approved=True).update(selection_status="awaiting_payment")
+        created.append(inv)
+    return created
+
+
+def outstanding_upgrade_items(project) -> list[str]:
+    """Why building must not start yet: unpaid invoices and upgrades not yet invoiced."""
+    items = [
+        f"{i.invoice_number} (${i.balance_due:,.2f} due)" if i.status != "draft"
+        else f"{i.invoice_number} (draft, not issued)"
+        for i in ProjectInvoice.objects.filter(
+            project=project, status__in=("draft",) + OPEN_STATUSES).order_by("invoice_number")
+    ]
+    runs = SelectionPhaseRun.objects.filter(
+        project=project, has_upgrades=True, skip_invoice=False, invoice__isnull=True,
+        status__in=("submitted", "awaiting_signature", "approved"),
+    ).order_by("-phase")
+    items += [f"{run.phase} upgrades not invoiced yet" for run in runs
+              if not open_invoice_for_phase(project, run.phase)]
+    return items
 
 
 def open_invoice_for_phase(project, phase: str):

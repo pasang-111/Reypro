@@ -38,7 +38,7 @@ def _phase(item) -> str:
 
 @with_pricing_memo
 def _payload(project):
-    from apps.projects.invoicing import open_invoice_for_phase
+    from apps.projects.invoicing import approved_docs_done, open_invoice_for_phase
 
     runs = {r.phase: r for r in SelectionPhaseRun.objects.filter(project=project)}
     items = list(SelectionCategoryItem.objects.filter(project=project).select_related("selection_category")
@@ -62,7 +62,8 @@ def _payload(project):
             "invoice_number": invoice.invoice_number if invoice else "",
         })
     return {"project": project.title, "contract_ready": not variation_breakdown(project).get("locked"),
-            "gst_ready": gst_rate(project) is not None, "phases": phases}
+            "gst_ready": gst_rate(project) is not None,
+            "docs_approved": approved_docs_done(project), "phases": phases}
 
 
 class PricingDeskView(APIView):

@@ -3,7 +3,7 @@ from django.core import mail
 from django.test import override_settings
 from rest_framework.test import APIClient
 
-from apps.projects.models import ProjectInvoice
+from apps.projects.models import ApprovalStage, ProjectInvoice
 
 from .test_cart_inclusions import CartBase
 
@@ -26,6 +26,8 @@ class PricingDeskTests(CartBase):
         self.assertFalse(ProjectInvoice.objects.exists())
 
     def test_price_sign_then_invoice_shows_to_office_and_client(self):
+        ApprovalStage.objects.update_or_create(
+            project=self.project, stage_key="approved_docs", defaults={"status": "approved"})
         line = self.add(self.sink).data["added"]["id"]
         boss = get_user_model().objects.create_superuser(username="b2@t.au", email="b2@t.au", password="x" * 12)
         office = APIClient()
@@ -47,6 +49,8 @@ class PricingDeskTests(CartBase):
         self.assertIn(invoice.invoice_number, str(pay.data["invoices"]))
 
     def test_client_is_emailed_at_every_invoice_step(self):
+        ApprovalStage.objects.update_or_create(
+            project=self.project, stage_key="approved_docs", defaults={"status": "approved"})
         line = self.add(self.sink).data["added"]["id"]
         boss = get_user_model().objects.create_superuser(username="b3@t.au", email="b3@t.au", password="x" * 12)
         office = APIClient()

@@ -1,5 +1,6 @@
 "use client";
 
+import { askPaymentException } from "@/lib/payment-exception";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { OfficeShell } from "@/components/office/OfficeShell";
@@ -137,13 +138,14 @@ export default function ApprovalsPage() {
   async function runReview(
     stageId: number,
     action: "approve" | "reject" | "reopen" | "override" | "lock" | "unlock",
-    feedback = ""
+    feedback = "",
+    exceptionReason = ""
   ) {
     setReopenBusy(true);
     try {
       await apiFetch(`/api/supervisor/stages/${stageId}/review/`, {
         method: "POST",
-        body: JSON.stringify({ action, feedback }),
+        body: JSON.stringify({ action, feedback, exception_reason: exceptionReason }),
       });
       if (action === "lock") {
         notify("Phase locked — client cannot change it.");
@@ -163,7 +165,10 @@ export default function ApprovalsPage() {
       setReopenFeedback("");
       await load();
     } catch (e) {
-      notify(e instanceof Error ? e.message : "Action failed");
+      const message = e instanceof Error ? e.message : "Action failed";
+      const reason = exceptionReason ? "" : askPaymentException(message);
+      if (reason) return runReview(stageId, action, feedback, reason);
+      notify(message);
     } finally {
       setReopenBusy(false);
     }

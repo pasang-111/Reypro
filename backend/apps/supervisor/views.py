@@ -731,6 +731,44 @@ class StageReviewView(APIView):
             )
         )
 
+    def _payment_gate(self, request, stage, project):
+        """Block Commencement Letter (and anything past it) while upgrades are unpaid.
+
+        An admin can allow an agreed exception by sending exception_reason.
+        """
+        gate = STAGE_ORDER.index("commencement_letter")
+        if STAGE_ORDER.index(stage.stage_key) < gate or ApprovalStage.objects.filter(
+                project=project, stage_key="commencement_letter",
+                status__in=("approved", "overridden")).exists():
+            return None
+
+        from apps.projects.invoicing import outstanding_upgrade_items
+        items = outstanding_upgrade_items(project)
+        if not items:
+            return None
+
+        user = request.user
+        is_admin = user.is_superuser or getattr(getattr(user, "profile", None), "role", "") == "admin"
+        reason = str(request.data.get("exception_reason") or "").strip()[:500]
+        if is_admin and reason:
+            AuditLog.objects.create(
+                actor=user, project=project, action="UNPAID_EXCEPTION",
+                previous_state=stage.stage_key, new_state="allowed",
+                metadata={"reason": reason, "outstanding": items},
+            )
+            return None
+
+        return Response(
+            {
+                "detail": f"Payment outstanding: {'; '.join(items)}. "
+                          + ("You can allow an exception with a reason." if is_admin
+                             else "Record the payment, or ask an admin to allow an exception."),
+                "code": "unpaid_upgrades",
+                "can_override": is_admin,
+            },
+            status=400,
+        )
+
     def post(self, request, pk):
         try:
             stage = ApprovalStage.objects.select_related(
@@ -781,6 +819,10 @@ class StageReviewView(APIView):
                     status=400,
                 )
 
+            blocked = self._payment_gate(request, stage, project)
+            if blocked:
+                return blocked
+
             from apps.projects.phase_utils import STAGE_TO_PHASE, phase_filter_values
             review_phase = STAGE_TO_PHASE.get(stage.stage_key)
             if review_phase:
@@ -790,6 +832,15 @@ class StageReviewView(APIView):
                 if unpriced:
                     return Response(
                         {"detail": f"Set a price first (Admin → Pricing) for: {', '.join(unpriced)}"},
+                        status=400)
+
+                from apps.projects.invoicing import open_invoice_for_phase
+                from apps.projects.selection_lifecycle import get_or_create_run, refresh_upgrade_flags
+                run = refresh_upgrade_flags(get_or_create_run(project, review_phase))
+                if run.has_upgrades and not run.client_signed_at and not open_invoice_for_phase(project, review_phase):
+                    return Response(
+                        {"detail": "The client has to sign the priced upgrades first "
+                                   "(Admin → Pricing → Approve and send to client)."},
                         status=400)
 
             stage.status = "approved"
@@ -893,34 +944,21 @@ class StageReviewView(APIView):
                     metadata={"error": str(exc)[:300]},
                 )
 
-            # Auto-invoice from colour + model variation when total > 0
-            invoice_id = None
-            try:
-                from apps.projects.pricing import generate_invoice_from_variation
-                from apps.projects.phase_utils import STAGE_TO_PHASE
-                # Lock colour selections for this project on selection-phase approval
-                if STAGE_TO_PHASE.get(stage.stage_key) or stage.stage_key == "sit":
-                    from apps.projects.models import ProjectColourSelection
-                    ProjectColourSelection.objects.filter(project=project, is_locked=False).update(is_locked=True)
-                    inv = generate_invoice_from_variation(
-                        project, actor=actor, stage_key=stage.stage_key
-                    )
-                    if inv:
-                        invoice_id = inv.id
-            except Exception as exc:
-                AuditLog.objects.create(
-                    actor=actor,
-                    project=project,
-                    action="INVOICE_AUTO_FAILED",
-                    previous_state=stage.stage_key,
-                    new_state="approved",
-                    metadata={"error": str(exc)[:300]},
-                )
+            # Lock colour selections for this project on selection-phase approval
+            if review_phase or stage.stage_key == "sit":
+                from apps.projects.models import ProjectColourSelection
+                ProjectColourSelection.objects.filter(project=project, is_locked=False).update(is_locked=True)
 
+            from apps.projects.invoicing import invoice_signed_phases, open_invoice_for_phase
             if review_phase:
-                from apps.projects.invoicing import open_invoice_for_phase
                 from apps.projects.selection_lifecycle import sync_run_after_stage_approval
                 sync_run_after_stage_approval(project, review_phase, open_invoice_for_phase(project, review_phase))
+
+            # Invoices are raised when Approved Docs is approved, not before
+            invoice_id = None
+            if stage.stage_key == "approved_docs":
+                created = invoice_signed_phases(project, actor=actor)
+                invoice_id = created[0].id if created else None
             if not invoice_id:  # otherwise the invoice email is the one email
                 notify_stage_progress(project, stage, actor=actor)
 
@@ -1004,6 +1042,11 @@ class StageReviewView(APIView):
 
         # ── OVERRIDE (force advance, skips sequential gate) ──────
         if action == "override":
+            blocked = self._payment_gate(request, stage, project)
+            if blocked:
+                return blocked
+            from apps.projects.invoicing import approved_docs_done, invoice_signed_phases
+            docs_were_done = approved_docs_done(project)
             stage.status = "overridden"
             stage.reviewed_at = timezone.now()
             stage.reviewed_by = actor
@@ -1037,6 +1080,8 @@ class StageReviewView(APIView):
 
             project.advance_stage(next_stage, actor=actor)
             project.recompute_progress_from_stages(save=True)
+            if not docs_were_done:
+                invoice_signed_phases(project, actor=actor)
             AuditLog.objects.create(
                 actor=actor,
                 project=project,

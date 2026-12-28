@@ -1,5 +1,6 @@
 "use client";
 
+import { askPaymentException } from "@/lib/payment-exception";
 import { getAccessToken } from "@/lib/auth-storage";
 
 import { useCallback, useEffect, useState } from "react";
@@ -51,12 +52,12 @@ export function ProjectControlWorkspace({ projectId }: { projectId: string }) {
     load();
   }, [load]);
 
-  async function reviewStage(stageId: number, action: "approve" | "reject" | "override") {
+  async function reviewStage(stageId: number, action: "approve" | "reject" | "override", exceptionReason = "") {
     setActionMsg("");
     const res = await fetch(`${API}/api/supervisor/stages/${stageId}/review/`, {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ action, feedback }),
+      body: JSON.stringify({ action, feedback, exception_reason: exceptionReason }),
     });
     if (res.ok) {
       setActionMsg(`Stage ${action} successful. Client notified by email.`);
@@ -64,6 +65,8 @@ export function ProjectControlWorkspace({ projectId }: { projectId: string }) {
       load();
     } else {
       const err = await res.json().catch(() => ({}));
+      const reason = exceptionReason ? "" : askPaymentException(err.detail || "");
+      if (reason) return reviewStage(stageId, action, reason);
       setActionMsg(err.detail || "Action failed");
     }
   }

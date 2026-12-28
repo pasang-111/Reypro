@@ -10,12 +10,12 @@ type Phase = {
   phase: string; status: string; lines: Line[]; editable: boolean; signed: boolean; total: number; invoice_number: string;
   colour_lines: { group: string; colour: string; lump_sum: number }[];
 };
-type Desk = { contract_ready: boolean; gst_ready: boolean; phases: Phase[] };
+type Desk = { contract_ready: boolean; gst_ready: boolean; docs_approved: boolean; phases: Phase[] };
 type Draft = { quantity?: string; unit_price?: string };
 const NAMES: Record<string, string> = { sof: "External selections (SOF)", internal: "Internal selections" };
 const NEXT: Record<string, string> = {
   draft: "Client is still choosing", submitted: "Price every line, then approve", changes_required: "Waiting for the client to resubmit",
-  awaiting_signature: "Waiting for the client to sign", approved: "Signed: ready to invoice", awaiting_payment: "Waiting for payment",
+  awaiting_signature: "Waiting for the client to sign", approved: "Signed: invoiced after Approved Docs", awaiting_payment: "Waiting for payment",
   partially_paid: "Part paid", ready_to_order: "Ready to order",
 };
 const input = "w-28 rounded border bg-white px-2 py-1.5 text-sm text-stone-900 disabled:bg-stone-100";
@@ -206,7 +206,7 @@ export default function PricingPage() {
                 {p.status === "submitted" && (
                   <Button size="sm" disabled={busy || !!dirty || missing > 0} onClick={() => act(p.phase, "approve")}>Approve and send to client</Button>
                 )}
-                {p.signed && !p.invoice_number && p.total > 0 && <Button size="sm" disabled={busy || !!dirty} onClick={() => invoice(p.phase)}>Generate invoice</Button>}
+                {desk.docs_approved && p.signed && !p.invoice_number && p.total > 0 && <Button size="sm" disabled={busy || !!dirty} onClick={() => invoice(p.phase)}>Generate invoice</Button>}
               </div>
             </div>
           </section>

@@ -6,6 +6,7 @@
  * Approving advances project.current_stage so clients unlock the next step.
  */
 
+import { askPaymentException } from "@/lib/payment-exception";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PhaseContextPanel } from "@/components/supervisor/PhaseContextPanel";
 import {
@@ -174,7 +175,8 @@ export function StaffStageManager({ projectId }: { projectId: string | number })
 
   async function review(
     stageId: number,
-    action: "approve" | "reject" | "override" | "reopen" | "lock" | "unlock"
+    action: "approve" | "reject" | "override" | "reopen" | "lock" | "unlock",
+    exceptionReason = ""
   ) {
     if (action === "reject" && !(feedback[stageId] || "").trim()) {
       setMsg("Feedback is required when requesting a revision.");
@@ -186,7 +188,7 @@ export function StaffStageManager({ projectId }: { projectId: string | number })
       const res = await fetch(`${API}/api/supervisor/stages/${stageId}/review/`, {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({ action, feedback: feedback[stageId] || "" }),
+        body: JSON.stringify({ action, feedback: feedback[stageId] || "", exception_reason: exceptionReason }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.detail || `Could not ${action}`);
@@ -208,6 +210,8 @@ export function StaffStageManager({ projectId }: { projectId: string | number })
       }
       await load();
     } catch (e: any) {
+      const reason = exceptionReason ? "" : askPaymentException(e.message || "");
+      if (reason) return review(stageId, action, reason);
       setMsg(e.message || "Review failed");
     } finally {
       setBusyId(null);

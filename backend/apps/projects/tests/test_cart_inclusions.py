@@ -63,7 +63,7 @@ class CartBase(TestCase):
             selection_category=cat, is_active=True)
 
     def add(self, product, **extra):
-        return self.api.post(f"{self.base}/cart/add/", {"catalog_product": product.id, **extra}, format="json")
+        return self.api.post(f"{self.base}/cart/add/?full=1", {"catalog_product": product.id, **extra}, format="json")
 
 
 class CartTests(CartBase):

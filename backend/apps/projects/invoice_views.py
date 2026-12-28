@@ -20,6 +20,7 @@ from rest_framework.views import APIView
 
 from apps.projects.invoicing import (
     InvoiceError, invoice_dict, issue_invoice, record_payment, void_invoice, payment_snapshot,
+    approved_docs_done,
 )
 from apps.projects.models import ProjectInvoice, ProjectInvoicePayment, ReyproProject, SelectionPhaseRun
 from apps.projects.office_views import IsOffice
@@ -149,6 +150,7 @@ class BillableProjectsView(APIView):
                 "signed_by": run.client_signed_name,
                 "signed_at": run.client_signed_at.isoformat() if run.client_signed_at else None,
                 "upgrade_total": total,
+                "docs_approved": approved_docs_done(p),
             })
         return Response({"results": out})
 

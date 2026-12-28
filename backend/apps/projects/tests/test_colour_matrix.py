@@ -41,7 +41,7 @@ class ColourMatrixTests(TestCase):
         ]
         self._row("colour", self.chrome.id, "included")
         self._row("colour", self.black.id, "upgrade", "550")
-        # gold intentionally has NO row -> unavailable
+        self._row("colour", self.gold.id, "unavailable")
         for p in self.prods:
             self._row("product", p.id, "included")
 
@@ -62,9 +62,14 @@ class ColourMatrixTests(TestCase):
             self.assertEqual(r["colour_lump_sum"], 550.0)
             self.assertEqual(r["unit_price_inc_gst"], 0.0)  # lump sum is per group, not per product
 
-    def test_colour_without_matrix_row_blocks_all_products(self):
+    def test_unavailable_colour_blocks_all_products(self):
         for p in self.prods:
             self.assertEqual(resolve_selection(self.project, product=p, colour=self.gold)["state"], "unavailable")
+
+    def test_colour_without_matrix_row_follows_the_product_free(self):
+        silver = ColourFinish.objects.create(group=self.group, name="Silver", slug="silver")
+        r = resolve_selection(self.project, product=self.prods[0], colour=silver)
+        self.assertEqual((r["effective_state"], r["colour_lump_sum"]), ("included", 0.0))
 
     def test_product_unavailable_regardless_of_colour(self):
         self._row("product", self.prods[0].id, "unavailable")

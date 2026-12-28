@@ -1,7 +1,7 @@
 """
 Selection lifecycle (see SELECTION_LIFECYCLE.md).
 
-draft -> submitted -> (awaiting_signature -> approved -> invoice -> paid) -> ready_to_order
+draft -> submitted -> (awaiting_signature -> approved -> Approved Docs -> invoice -> paid) -> ready_to_order
 Fully included phases skip signature, invoice and payment.
 
 REBUILT from the callers and tests after the original file was overwritten.
@@ -199,17 +199,10 @@ def client_sign_phase(project, phase: str, *, typed_name: str, actor=None, ip: s
     _approve_lines(project, run, actor, "approved")
     _audit(actor, project, "selection.client_sign", run, ip=ip, signed_name=run.client_signed_name)
 
-    from apps.projects.pricing import generate_invoice_from_variation
-    try:
-        with transaction.atomic():
-            invoice = generate_invoice_from_variation(project, actor=actor, stage_key=run.phase)
-    except ValueError:
-        # The signature stands; the office can raise the invoice from the finance screen.
-        logger.exception("No automatic invoice for project %s phase %s", project.pk, run.phase)
-    else:
-        run.invoice, run.status = invoice, "awaiting_payment"
-        run.save(update_fields=["invoice", "status", "updated_at"])
-        _lines(project, run.phase).filter(is_approved=True).update(selection_status="awaiting_payment")
+    # Billed now only if Approved Docs is already done; otherwise when it gets approved.
+    from apps.projects.invoicing import invoice_signed_phases
+    invoice_signed_phases(project, actor=actor, phase=run.phase)
+    run.refresh_from_db()
     return run
 
 
