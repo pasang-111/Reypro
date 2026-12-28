@@ -1,4 +1,4 @@
-"""Every selection action emails both the client and the admin, once each."""
+"""Drafts are quiet; submit and review email the client and the admin once each."""
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.test import override_settings
@@ -26,11 +26,30 @@ class ActionMailTests(CartBase):
                          [m.subject for m in mail.outbox])
         mail.outbox.clear()
 
-    def test_cart_add_change_remove(self):
+    def test_picking_and_removing_is_silent(self):
         added = self.add(self.sink)
-        self.assert_both(added)
-        url = f"{self.base}/cart/{added.data['added']['id']}/"
-        self.assert_both(self.api.delete(url))
+        self.api.delete(f"{self.base}/cart/{added.data['added']['id']}/")
+        self.assertEqual(mail.outbox, [])
+
+    def test_second_submit_sends_nothing(self):
+        self.add(self.sink)
+        self.project.approval_stages.filter(stage_key="sof_external").update(status="approved")
+        url = f"{self.base}/cart/checkout/"
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assert_both(self.api.post(url, {}, format="json"))
+            self.assertEqual(self.api.post(url, {}, format="json").status_code, 400)
+        self.assertEqual(mail.outbox, [])
+
+    def test_sent_back_lines_return_to_the_bag(self):
+        self.add(self.sink)
+        self.project.approval_stages.filter(stage_key="sof_external").update(status="approved")
+        self.api.post(f"{self.base}/cart/checkout/", {}, format="json")
+        bag = self.api.get(f"{self.base}/cart/").data
+        self.assertEqual((bag["totals"]["count"], len(bag["in_review"])), (0, 1))
+        stage = self.project.approval_stages.get(stage_key="harvey_norman")
+        self.office.post(f"/api/supervisor/stages/{stage.id}/review/",
+                         {"action": "reject", "feedback": "note"}, format="json")
+        self.assertEqual(self.api.get(f"{self.base}/cart/").data["totals"]["count"], 1)
 
     def test_submit_and_every_stage_review(self):
         self.add(self.sink)
