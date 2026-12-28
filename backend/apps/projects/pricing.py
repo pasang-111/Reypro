@@ -33,6 +33,9 @@ _MEMO: contextvars.ContextVar = contextvars.ContextVar("pricing_memo", default=N
 
 @contextmanager
 def pricing_memo():
+    if _MEMO.get() is not None:  # nested: share the outer memo instead of starting again
+        yield
+        return
     token = _MEMO.set({})
     try:
         yield
@@ -679,6 +682,7 @@ def apply_resolved_price(item, resolved: dict, *, package_code: str | None = Non
         item.unit_gst = resolved.get("gst")
 
 
+@with_pricing_memo
 def variation_breakdown(project, phase: str | None = None) -> dict[str, Any]:
     """Colour + model upgrade totals for package_priced phases only.
 
@@ -721,7 +725,7 @@ def variation_breakdown(project, phase: str | None = None) -> dict[str, Any]:
     model_lines = []
     model_total = ZERO
     for item in SelectionCategoryItem.objects.filter(project=project).select_related(
-        "selection_category", "catalog_product"
+        "selection_category", "subcategory", "catalog_product"
     ):
         phase_key = getattr(item, "phase", None) or (
             item.selection_category.phase if item.selection_category_id else None
@@ -1064,6 +1068,9 @@ def generate_invoice_from_variation(project, *, actor=None, stage_key: str = "",
     keep = [c for c in breakdown["colour_lines"] if f"Colour: {c['colour']} ({c['group']})" not in billed]
     breakdown["colour_lines"] = keep
     breakdown["colour_total"] = sum(c["lump_sum"] for c in keep)
+    # Bill only approved, chargeable lines: never drafts, never $0 "upgrades"
+    breakdown["model_lines"] = [m for m in breakdown["model_lines"] if m["is_approved"] and m["total"] > 0]
+    breakdown["model_total"] = float(sum(_money(m["total"]) for m in breakdown["model_lines"]))
     breakdown["total_incl_gst"] = breakdown["colour_total"] + breakdown["model_total"]
     return create_invoice_from_breakdown(project, breakdown, actor=actor, stage_key=stage_key, issue=issue)
 
