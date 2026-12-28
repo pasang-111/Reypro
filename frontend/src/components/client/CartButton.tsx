@@ -21,6 +21,7 @@ export function CartButton() {
   const [noProject, setNoProject] = useState(false);
   const pidRef = useRef<number | null>(null);
   pidRef.current = pid;
+  const seq = useRef(0); // a slow, older response must never overwrite a newer bag
 
   useEffect(() => {
     // Pin first so cart can load without waiting for the projects list
@@ -52,14 +53,16 @@ export function CartButton() {
       setCart(lastCart);
       return;
     }
+    const mine = ++seq.current;
     try {
-      lastCart = await apiFetch(`/api/client/projects/${pid}/cart/`);
+      const fresh = await apiFetch(`/api/client/projects/${pid}/cart/`);
+      if (mine !== seq.current) return;
+      lastCart = fresh;
       lastCartPid = pid;
       lastCartAt = Date.now();
-      setCart(lastCart);
-      setNotes([]);
+      setCart(fresh);
     } catch (e: any) {
-      setNotes([e.message || "Could not load your bag."]);
+      if (mine === seq.current) setNotes([e.message || "Could not load your bag."]);
     }
   }, [pid]);
 
@@ -68,6 +71,7 @@ export function CartButton() {
     const onCart = (e: Event) => {
       const next = (e as CustomEvent).detail?.cart;
       if (next) {
+        seq.current++;
         setCart((lastCart = next)); // response already carries the cart
         lastCartPid = pid;
         lastCartAt = Date.now();
@@ -77,25 +81,14 @@ export function CartButton() {
     return () => window.removeEventListener(CART_EVENT, onCart);
   }, [load]);
 
-  async function change(id: number, quantity?: number) {
+  async function remove(id: number) {
     setBusy(true);
-    const before = cart;
-    // Show the change at once; the server response corrects totals.
-    const phases = cart.phases.map((p: any) => ({
-      ...p,
-      lines: p.lines.flatMap((l: any) => (l.id !== id ? [l] : quantity ? [{ ...l, quantity }] : [])),
-    }));
-    setCart({ ...cart, phases, totals: { ...cart.totals, count: phases.reduce((n: number, p: any) => n + p.lines.length, 0) } });
+    setNotes([]);
     try {
-      const res: any = await apiFetch(`/api/client/projects/${pid}/cart/${id}/`,
-        quantity ? { method: "PATCH", body: JSON.stringify({ quantity }) } : { method: "DELETE" });
-      setCart((lastCart = res));
-      lastCartPid = pid;
-      lastCartAt = Date.now();
-      // hand the fresh cart to everyone listening (pickers refresh their lines, no second request here)
+      const res: any = await apiFetch(`/api/client/projects/${pid}/cart/${id}/`, { method: "DELETE" });
+      // one event updates this drawer and every open picker
       window.dispatchEvent(new CustomEvent(CART_EVENT, { detail: { cart: res, source: "bag" } }));
     } catch (e: any) {
-      setCart(before);
       setNotes([e.message]);
     } finally {
       setBusy(false);
@@ -110,18 +103,14 @@ export function CartButton() {
       setNotes([`Submitted for approval.`, ...r.errors.map((e: any) => e.detail)]);
       window.dispatchEvent(new Event(CART_EVENT));
     } catch (e: any) {
-      // a fully rejected checkout returns 400 without a single detail string
-      const why = (cart?.phases || []).flatMap((p: any) => [
-        p.lock_reason,
-        ...p.needs_colour.map((c: any) => `Confirm your ${c.group_name} colour in Colour Studio.`),
-      ]).filter(Boolean);
-      setNotes(why.length ? why : ["Nothing could be submitted. Check that your contract and selection stages are open."]);
+      setNotes([e.message]);
     } finally {
       setBusy(false);
     }
   }
 
   const count = cart?.totals.count || 0;
+  const inReview: any[] = (cart?.in_review || []).map((l: any) => ({ ...l, status_text: "With the office" }));
   return (
     <>
       <button type="button" aria-label={`Cart, ${count} items`} onClick={() => { setOpen(true); setNotes([]); load(true); }}
@@ -145,21 +134,24 @@ export function CartButton() {
                 </div>
               )}
               {noProject && <p className="text-sm text-stone-500">No project is linked to your account yet.</p>}
-              {cart && !count && <p className="text-sm text-stone-500">Your bag is waiting for something lovely. <Link className="underline" href="/client/selections">Choose products</Link></p>}
+              {cart && !count && !inReview.length && <p className="text-sm text-stone-500">Your bag is waiting for something lovely. <Link className="underline" href="/client/selections">Choose products</Link></p>}
               {cart?.phases.map((p: any) => (
                 <section key={p.phase} className="mb-4">
                   <h3 className="text-sm font-bold">{p.label}</h3>
                   {p.lock_reason && <p className="text-xs text-rose-700">{p.lock_reason}</p>}
-                  <p className="mb-2 text-xs text-stone-500">{p.included_count} included · {p.upgrade_count} upgrades · {formatMoney(p.upgrade_total)}</p>
+                  <p className="mb-2 text-xs text-stone-500">{p.included_count} included · {p.upgrade_count} upgrades · {formatMoney(p.upgrade_total)}
+                    {p.quote_count ? ` · ${p.quote_count} to be priced` : ""}</p>
                   <SelectionGroups lines={p.lines} actions={(l) => (
-                    <div className="flex items-center gap-2">
-                      <button type="button" aria-label="Less" disabled={busy || Number(l.quantity) <= 1} onClick={() => change(l.id, Number(l.quantity) - 1)}>−</button>
-                      <button type="button" aria-label="More" disabled={busy} onClick={() => change(l.id, Number(l.quantity) + 1)}>+</button>
-                      <button type="button" className="text-xs text-rose-700 underline" disabled={busy} onClick={() => change(l.id)}>Remove</button>
-                    </div>
+                    <button type="button" className="text-xs text-rose-700 underline" disabled={busy} onClick={() => remove(l.id)}>Remove</button>
                   )} />
                 </section>
               ))}
+              {inReview.length > 0 && (
+                <section>
+                  <h3 className="mb-2 text-sm font-bold">Submitted, waiting for approval</h3>
+                  <SelectionGroups lines={inReview} />
+                </section>
+              )}
             </div>
             <div className="border-t p-4 text-sm">
               {notes.map((n) => <p key={n} role="status" className="mb-2">{n}</p>)}
