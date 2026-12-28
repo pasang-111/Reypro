@@ -1,3 +1,4 @@
+import logging
 """
 Staff CRUD for clients (role=client users).
 Mounted at /api/supervisor/clients/
@@ -702,6 +703,9 @@ def _categories_with_assigned_products(project):
     return ids
 
 
+EDITABLE_STATUSES = ("draft", "changes_required")
+
+
 def _release_reopened_approvals(project):
     """Self-heal: a phase that staff reopened / sent back for revision must be
     editable, so any line still flagged approved there is stale -> clear it.
@@ -719,10 +723,16 @@ def _release_reopened_approvals(project):
             continue
         if st.status in ("approved", "overridden"):
             continue
-        if (getattr(st, "lock_override", "") or "") == "unlocked" or st.status == "revision_requested":
-            released += project.selection_items.filter(
-                phase__in=phase_filter_values(phase), is_approved=True
-            ).update(is_approved=False, approved_at=None, approved_by=None)
+        unlocked = (getattr(st, "lock_override", "") or "") == "unlocked"
+        sent_back = st.status == "revision_requested"
+        if not (sent_back or (unlocked and st.status != "submitted")):
+            continue
+        lines = project.selection_items.filter(phase__in=phase_filter_values(phase))
+        released += lines.filter(is_approved=True).update(
+            is_approved=False, approved_at=None, approved_by=None, selection_status="changes_required")
+        if sent_back:  # older data: rejected lines stuck as "submitted" never showed in the bag
+            released += lines.filter(selection_status__in=["submitted", "awaiting_signature"]).update(
+                selection_status="changes_required")
     return released
 
 
@@ -1025,7 +1035,8 @@ class ClientProjectSelectionsView(APIView):
                 # Optional replace: drop unapproved lines for this phase before inserting
                 if replace:
                     from apps.projects.phase_utils import phase_filter_values, normalize_phase
-                    qs = project.selection_items.filter(is_approved=False)
+                    qs = project.selection_items.filter(
+                        is_approved=False, selection_status__in=EDITABLE_STATUSES)
                     phase = bulk_phase or (items_data[0].get("phase") if isinstance(items_data[0], dict) else None)
                     if phase:
                         qs = qs.filter(phase__in=phase_filter_values(phase))
@@ -1144,8 +1155,14 @@ class ClientProjectSelectionsView(APIView):
                 {"detail": "This selection has been approved and can no longer be changed."},
                 status=status.HTTP_409_CONFLICT,
             )
-        removed = qs.filter(is_approved=False).count()
-        qs.filter(is_approved=False).delete()
+        editable = qs.filter(is_approved=False, selection_status__in=EDITABLE_STATUSES)
+        removed = editable.count()
+        if not removed and qs.exists():
+            return Response(
+                {"detail": "This choice is with the office. Ask for changes to edit it."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        editable.delete()
         return Response({"removed": removed, "detail": "Selection removed." if removed else "Nothing to remove."})
 
     def patch(self, request, pk):
@@ -1462,44 +1479,49 @@ class ClientProjectSelectionsView(APIView):
                     project=project, catalog_product_id=catalog_id
                 )
 
-        if existing.exists():
+        existing = existing.exclude(selection_status="cancelled")
+        if existing.exists() or catalog_id:
             if existing.filter(is_approved=True).exists():
                 raise SubcategoryLocked(
                     "This category has already been approved, so the choice can no longer be changed."
                 )
-            # Same product picked again -> keep the existing row (idempotent)
+            same = None
             if catalog_id:
-                same = existing.filter(catalog_product_id=catalog_id).first()
-                if same:
+                same = existing.filter(catalog_product_id=catalog_id).first() or (
+                    SelectionCategoryItem.objects.filter(
+                        project=project, catalog_product_id=catalog_id, is_approved=False
+                    ).exclude(selection_status="cancelled").first())
+            if existing.exclude(selection_status__in=EDITABLE_STATUSES).exists() or (
+                    same and same.selection_status not in EDITABLE_STATUSES):
+                if same and (not item.colour or same.colour == item.colour):
                     return same
-            # Different product: replace unapproved prior choice(s)
-            existing.delete()
-
-        # Global safety: never allow duplicate open rows for the same catalog product
-        if catalog_id:
-            dup = SelectionCategoryItem.objects.filter(
-                project=project, catalog_product_id=catalog_id, is_approved=False
-            )
-            if dup.exists():
-                same = dup.first()
-                # Refresh fields that may have changed (colour etc.)
-                same.colour = item.colour or same.colour
-                same.image_url = item.image_url or same.image_url
-                same.save()
+                raise SubcategoryLocked("This choice is with the office. Ask for changes to edit it.")
+            if same:
+                if item.colour and (item.colour != same.colour or item.colour_finish_id != same.colour_finish_id):
+                    same.colour = item.colour
+                    same.colour_finish = item.colour_finish
+                    same.catalog_variant = item.catalog_variant
+                    same.image_url = item.image_url or same.image_url
+                    if same.price_source != "manual":  # keep an office-set price
+                        for field in ("unit_price", "unit_price_ex_gst", "unit_gst", "price_state",
+                                      "price_source", "price_rule_id", "contract_version", "package_code"):
+                            setattr(same, field, getattr(item, field))
+                    same.save()
+                    self._touch(same)
                 return same
+            existing.delete()
 
         item.selection_status = item.selection_status or "draft"
         item.save()
-        try:
-            from apps.projects.selection_lifecycle import on_line_saved
-            on_line_saved(
-                item,
-                actor=getattr(self, "request", None) and getattr(self.request, "user", None),
-                notify=not getattr(self, "_quiet", False),
-            )
-        except Exception:
-            pass
+        self._touch(item)
         return item
+
+    def _touch(self, item):
+        from apps.projects.selection_lifecycle import on_line_saved
+        try:
+            on_line_saved(item)
+        except Exception:
+            logging.getLogger(__name__).exception("phase flags not updated for line %s", item.pk)
 
 
 class ClientPhaseAccessView(APIView):
