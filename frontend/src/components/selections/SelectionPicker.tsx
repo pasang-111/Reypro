@@ -292,6 +292,8 @@ export function SelectionPicker({
           key,
           id: s.id,
           catalog_product_id: pid,
+          colour_finish_id: (s as any).colour_finish ?? null,
+          variant_id: (s as any).catalog_variant ?? null,
           name: s.name,
           colour,
           unit_price: effectivePrice(phase, s.unit_price),
@@ -591,6 +593,9 @@ export function SelectionPicker({
         catalog_product: l.catalog_product_id || null,
         name: l.name,
         colour: l.colour,
+        // without these the server re-prices the line with no colour
+        colour_finish: l.colour_finish_id ?? undefined,
+        variant: l.variant_id ?? undefined,
         unit_price: effectivePrice(phase, l.unit_price),
         quantity: l.quantity,
         unit: l.unit,
