@@ -48,6 +48,7 @@ from apps.projects.serializers import (
     SelectionImageSerializer,
     StageUpdateSerializer,
 )
+from apps.core import email_utils
 from apps.core.email_utils import (
     notify_stage_progress,
     notify_revision_requested,
@@ -780,6 +781,17 @@ class StageReviewView(APIView):
                     status=400,
                 )
 
+            from apps.projects.phase_utils import STAGE_TO_PHASE, phase_filter_values
+            review_phase = STAGE_TO_PHASE.get(stage.stage_key)
+            if review_phase:
+                unpriced = list(project.selection_items.filter(
+                    phase__in=phase_filter_values(review_phase), unit_price__isnull=True,
+                ).exclude(selection_status="cancelled").values_list("name", flat=True)[:5])
+                if unpriced:
+                    return Response(
+                        {"detail": f"Set a price first (Admin → Pricing) for: {', '.join(unpriced)}"},
+                        status=400)
+
             stage.status = "approved"
             stage.reviewed_at = timezone.now()
             stage.reviewed_by = actor
@@ -836,9 +848,6 @@ class StageReviewView(APIView):
                     "unlocked_phase": self.STAGE_UNLOCKS_PHASE.get(stage.stage_key),
                 },
             )
-            notify_stage_progress(
-                project, stage_label, actor.get_full_name() or actor.email
-            )
             notify_client(
                 project,
                 stage.stage_key,
@@ -862,14 +871,15 @@ class StageReviewView(APIView):
                 else:
                     mode = f"stage:{stage.stage_key}"
                     title = f"Selection Schedule — {stage_label} (approved)"
-                _, document = generate_and_attach(
-                    project,
-                    mode=mode,
-                    uploaded_by=actor,
-                    is_client_visible=True,
-                    title=title,
-                    stage_key=stage.stage_key,
-                )
+                with email_utils.muted():  # the approval sends its own single email
+                    _, document = generate_and_attach(
+                        project,
+                        mode=mode,
+                        uploaded_by=actor,
+                        is_client_visible=True,
+                        title=title,
+                        stage_key=stage.stage_key,
+                    )
                 pdf_doc_id = document.id
             except Exception as exc:
                 # Approval still succeeds if PDF fails; log via audit metadata
@@ -906,6 +916,13 @@ class StageReviewView(APIView):
                     new_state="approved",
                     metadata={"error": str(exc)[:300]},
                 )
+
+            if review_phase:
+                from apps.projects.invoicing import open_invoice_for_phase
+                from apps.projects.selection_lifecycle import sync_run_after_stage_approval
+                sync_run_after_stage_approval(project, review_phase, open_invoice_for_phase(project, review_phase))
+            if not invoice_id:  # otherwise the invoice email is the one email
+                notify_stage_progress(project, stage, actor=actor)
 
             return Response(
                 self._payload(
@@ -1560,19 +1577,18 @@ class ProjectDocumentFileView(APIView):
 
 
 def _unapprove_phase_items(project, stage_key):
-    """Inverse of _approve_phase_items: when a selection stage is reopened /
-    unlocked / sent back for revision, put every line of its phase back to
-    "pending" so the client can actually change their choices again.
-    (Approved lines are locked server-side, so without this a reopened phase
-    still answers "This category has already been approved".)"""
+    """Reopened / sent back: put the phase's lines back in the client's bag so they
+    can be changed and re-submitted. Goods already ordered are left alone."""
+    from apps.projects.models import SelectionPhaseRun
     from apps.projects.phase_utils import STAGE_TO_PHASE, phase_filter_values
 
     phase = STAGE_TO_PHASE.get(stage_key)
     if not phase:
         return 0
-    return project.selection_items.filter(
-        phase__in=phase_filter_values(phase), is_approved=True
-    ).update(is_approved=False, approved_at=None, approved_by=None)
+    SelectionPhaseRun.objects.filter(project=project, phase=phase).update(status="changes_required")
+    return project.selection_items.filter(phase__in=phase_filter_values(phase)).exclude(
+        selection_status__in=["cancelled", "ordered", "delivered", "installed", "completed"]
+    ).update(is_approved=False, approved_at=None, approved_by=None, selection_status="changes_required")
 
 
 def _approve_phase_items(project, stage_key, actor=None):
