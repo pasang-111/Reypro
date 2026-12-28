@@ -18,7 +18,7 @@ from apps.projects.models import (
     SelectionPhaseRun,
     ProjectInvoice,
 )
-from apps.projects.pricing import variation_breakdown, phase_pricing_mode, active_contract
+from apps.projects.pricing import variation_breakdown, phase_pricing_mode, active_contract, with_pricing_memo
 
 
 def get_or_create_run(project, phase: str) -> SelectionPhaseRun:
@@ -34,7 +34,8 @@ def _lines(project, phase: str):
 
 
 def refresh_upgrade_flags(run: SelectionPhaseRun) -> SelectionPhaseRun:
-    qs = _lines(run.project, run.phase)
+    before = (run.has_upgrades, run.skip_invoice)
+    qs = _lines(run.project, run.phase).exclude(selection_status="cancelled")
     has_up = False
     for item in qs:
         if (item.price_state or "") == "upgrade" or Decimal(str(item.unit_price or 0)) > 0:
@@ -47,66 +48,41 @@ def refresh_upgrade_flags(run: SelectionPhaseRun) -> SelectionPhaseRun:
         has_up = True
     run.has_upgrades = has_up
     run.skip_invoice = not has_up
-    run.save(update_fields=["has_upgrades", "skip_invoice", "updated_at"])
+    if (run.has_upgrades, run.skip_invoice) != before:  # reading a screen should not write
+        run.save(update_fields=["has_upgrades", "skip_invoice", "updated_at"])
     return run
 
 
-def on_line_saved(item: SelectionCategoryItem, actor=None, notify: bool = True):
-    """Cart add / draft save — keep phase run in draft; notify unless ``notify`` is False
-    (one-click add-to-cart is quiet: office is only notified on submit)."""
-    from apps.projects.notify import notify_client, notify_staff
-
-    if not item.selection_status or item.selection_status == "draft":
+def on_line_saved(item: SelectionCategoryItem, actor=None):
+    """Draft saved. Quiet on purpose: nobody is notified until the client submits."""
+    if not item.selection_status:
         item.selection_status = "draft"
         item.save(update_fields=["selection_status", "updated_at"])
     run = get_or_create_run(item.project, item.phase or "internal")
-    if run.status in ("", "draft", "changes_required"):
+    if run.status in ("", "changes_required"):
         run.status = "draft"
         run.save(update_fields=["status", "updated_at"])
     refresh_upgrade_flags(run)
-    if not notify:
-        return
-
-    # Notify (lightweight — avoid spam on every qty tweak by only on create path callers)
-    try:
-        notify_staff(
-            item.project,
-            title=f"Selection updated: {item.name}",
-            body=f"Phase {item.phase or '—'} · status {item.selection_status} · "
-                 f"{'upgrade' if item.price_state == 'upgrade' else 'included'}",
-            kind="info",
-            link="/admin/approvals",
-            exclude=actor,
-        )
-        notify_client(
-            item.project,
-            item.phase or "internal",
-            title="Saved to your selections",
-            body=f"{item.name} is in your cart (draft). Submit when ready.",
-            kind="info",
-        )
-    except Exception:
-        pass
 
 
-def submit_phase(project, phase: str, actor=None) -> SelectionPhaseRun:
-    from apps.projects.notify import notify_client, notify_staff, emit_stage_event
-    from apps.projects.models import ApprovalStage
+def submit_phase(project, phase: str, actor=None, send_email: bool = True) -> SelectionPhaseRun:
+    from apps.projects.notify import notify_client, notify_staff
     from apps.projects.phase_utils import PHASE_TO_STAGE
 
     if active_contract(project) is None:
         raise ValueError("Available once your contract is signed.")
 
     run = get_or_create_run(project, phase)
-    refresh_upgrade_flags(run)
-    qs = _lines(project, phase)
-    if not qs.exists():
-        raise ValueError("Add at least one product before submitting.")
-
     with transaction.atomic():
-        qs.filter(selection_status__in=["draft", "changes_required"]).update(
-            selection_status="submitted"
-        )
+        run = SelectionPhaseRun.objects.select_for_update().get(pk=run.pk)  # double-click safe
+        qs = _lines(project, phase).exclude(selection_status="cancelled")
+        if not qs.exists():
+            raise ValueError("Add at least one product before submitting.")
+        pending = qs.filter(selection_status__in=["draft", "changes_required"], is_approved=False)
+        if not pending.exists():
+            raise ValueError("Nothing new to submit: these choices are already with the office.")
+        pending.update(selection_status="submitted")
+        refresh_upgrade_flags(run)
         run.status = "submitted"
         run.save(update_fields=["status", "updated_at"])
 
@@ -117,27 +93,58 @@ def submit_phase(project, phase: str, actor=None) -> SelectionPhaseRun:
             stage.submitted_at = timezone.now()
             stage.is_locked = True
             stage.save(update_fields=["status", "submitted_at", "is_locked", "updated_at"])
-            try:
-                emit_stage_event(project, stage, "submitted", actor=actor)
-            except Exception:
-                pass
 
-    notify_staff(
-        project,
-        title=f"Selections submitted — {phase}",
-        body="Review colours, models, quantities, locations, totals and consistency.",
-        kind="SELECTION_SUBMITTED",
-        link="/admin/approvals",
-        exclude=actor,
-    )
-    notify_client(
-        project,
-        phase,
-        title="Selections submitted",
-        body="Your office team is reviewing your choices.",
-        kind="info",
-    )
+        notify_staff(
+            project,
+            title=f"Selections submitted — {phase}",
+            body="Review colours, models, quantities, locations and totals.",
+            kind="SELECTION_SUBMITTED",
+            link="/admin/approvals",
+            exclude=actor,
+        )
+        notify_client(
+            project, phase, title="Selections submitted",
+            body="Your office team is reviewing your choices.", kind="info",
+        )
+        if send_email:
+            from apps.core import email_utils
+            transaction.on_commit(
+                lambda: email_utils.notify_selections_submitted(project, [phase], actor=actor))
     return run
+
+
+def _mark_stage_approved(project, phase: str, actor=None):
+    """Keep the journey stage in step, so the next phase unlocks."""
+    from apps.projects.phase_utils import PHASE_TO_STAGE
+
+    stage = project.approval_stages.filter(stage_key=PHASE_TO_STAGE.get(phase) or phase).first()
+    if stage and stage.status not in ("approved", "overridden"):
+        stage.status = "approved"
+        stage.reviewed_at = timezone.now()
+        stage.reviewed_by = actor if getattr(actor, "is_authenticated", False) else None
+        stage.is_locked = True
+        stage.lock_override = ""
+        stage.save()
+        project.recompute_progress_from_stages(save=True)
+
+
+def sync_run_after_stage_approval(project, phase: str, invoice=None):
+    """The Approvals screen approves the stage; bring the lines and the phase run with it."""
+    run = get_or_create_run(project, phase)
+    refresh_upgrade_flags(run)
+    lines = _lines(project, phase).filter(is_approved=True).exclude(selection_status="cancelled")
+    open_lines = lines.filter(selection_status__in=["draft", "submitted", "changes_required", "awaiting_signature"])
+    if invoice is not None:
+        run.invoice = invoice
+        run.status = "awaiting_payment"
+        open_lines.update(selection_status="awaiting_payment")
+    elif run.skip_invoice:
+        run.status = "ready_to_order"
+        open_lines.update(selection_status="ready_to_order", procurement_status="ready_to_order")
+    else:
+        run.status = "approved"
+        open_lines.update(selection_status="approved")
+    run.save(update_fields=["invoice", "status", "updated_at"])
 
 
 def office_request_changes(project, phase: str, notes: str = "", actor=None) -> SelectionPhaseRun:
@@ -178,30 +185,28 @@ def office_approve_for_signature(project, phase: str, notes: str = "", actor=Non
     if unpriced:
         raise ValueError(f"Set a price first (Admin → Pricing) for: {', '.join(unpriced)}")
     refresh_upgrade_flags(run)
+    waiting = list(_lines(project, phase).filter(selection_status="submitted", is_approved=False)
+                   .values_list("id", flat=True))
+    if not waiting:
+        raise ValueError("Nothing is waiting for review on this phase.")
+    pending = SelectionCategoryItem.objects.filter(id__in=waiting)
 
     with transaction.atomic():
         if run.skip_invoice:
-            run.status = "approved"
-            run.save(update_fields=["status", "updated_at"])
-            _lines(project, phase).exclude(selection_status="cancelled").update(
-                selection_status="approved",
+            pending.update(
+                selection_status="ready_to_order",
                 is_approved=True,
                 approved_at=timezone.now(),
                 procurement_status="ready_to_order",
             )
-            # Mark lines ready to order without invoice
-            _lines(project, phase).filter(selection_status="approved").update(
-                selection_status="ready_to_order"
-            )
             run.status = "ready_to_order"
             run.save(update_fields=["status", "updated_at"])
+            _mark_stage_approved(project, phase, actor)
         else:
             run.status = "awaiting_signature"
             run.office_notes = notes or run.office_notes
             run.save(update_fields=["status", "office_notes", "updated_at"])
-            _lines(project, phase).exclude(selection_status="cancelled").update(
-                selection_status="awaiting_signature"
-            )
+            pending.update(selection_status="awaiting_signature")
             vo = VariationOrder.objects.create(
                 project=project,
                 title=f"Upgrade variation — {phase}",
@@ -251,15 +256,19 @@ def client_sign_phase(project, phase: str, typed_name: str, actor=None, ip: str 
         raise ValueError("Typed name is required.")
 
     with transaction.atomic():
+        run = SelectionPhaseRun.objects.select_for_update().get(pk=run.pk)
+        if run.status != "awaiting_signature":
+            raise ValueError("This phase has already been signed.")
         run.client_signed_name = typed_name.strip()
         run.client_signed_at = timezone.now()
         run.status = "approved"
         run.save(update_fields=["client_signed_name", "client_signed_at", "status", "updated_at"])
-        _lines(project, phase).exclude(selection_status="cancelled").update(
+        _lines(project, phase).filter(selection_status="awaiting_signature").update(
             selection_status="approved",
             is_approved=True,
             approved_at=timezone.now(),
         )
+        _mark_stage_approved(project, phase, actor)
 
         inv = None
         invoice_error = ""
@@ -271,7 +280,10 @@ def client_sign_phase(project, phase: str, typed_name: str, actor=None, ip: str 
                 if inv is None:
                     with transaction.atomic():
                         inv = generate_invoice_from_variation(project, actor=actor, stage_key=phase)
-                elif inv.status == "draft":
+                elif Decimal(str(variation_breakdown(project, phase).get("model_total") or 0)) > inv.model_upgrades_total:
+                    invoice_error = (f"Upgrades changed after {inv.invoice_number} was raised. "
+                                     "Void it and generate it again.")
+                if inv is not None and inv.status == "draft":
                     from apps.projects.invoicing import issue_invoice
                     issue_invoice(inv, actor=actor)
             except Exception as exc:  # noqa: BLE001 — keep signature, flag office loudly
