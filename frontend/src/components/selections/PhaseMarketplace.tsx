@@ -360,9 +360,6 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     return () => window.removeEventListener(CART_EVENT, onCart);
   }, [load]);
 
-  const cartChanged = (cart?: unknown) =>
-    window.dispatchEvent(new CustomEvent(CART_EVENT, { detail: { source: "market", cart } }));
-
   /* ---------- hierarchy helpers ---------- */
 
   const topCategories = useMemo(
@@ -492,10 +489,11 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         if (res?.added) next[pid] = { selectionId: res.added.id, quantity: 1, colour };
         return next;
       });
-      // Only push full cart if server included it (?full=1); otherwise keep optimistic UI
-      if (res?.cart) {
-        cartChanged(res.cart);
-      }
+      // The add response is light (no cart), so tell the bag to update: count now, lines in the background.
+      const sameProduct = !!slot && prevChosen[slot] === pid; // colour change only
+      window.dispatchEvent(new CustomEvent(CART_EVENT, {
+        detail: { source: "market", delta: sameProduct ? 0 : 1 - (res?.replaced?.length || 0) },
+      }));
     } catch (e) {
       console.error(e);
       setChosen(prevChosen);
@@ -505,6 +503,43 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       load(true); // make sure the screen matches what is really saved
     } finally {
       setAdding(null);
+    }
+  }
+
+  /* ---------- remove a choice ---------- */
+
+  async function unselect(p: MarketProduct) {
+    if (!projectId) return;
+    const pid = Number(p.baseProductId ?? p.id);
+    const slot = slotKeyFor(p);
+    const prevChosen = chosen;
+    const prevLoose = looseIds;
+    const prevMeta = selectionMeta;
+    writes.current++;
+    if (slot) {
+      const next = { ...chosen };
+      delete next[slot];
+      setChosen(next);
+    } else {
+      const next = new Set(looseIds);
+      next.delete(pid);
+      setLooseIds(next);
+    }
+    setSelectionMeta((m) => {
+      const next = { ...m };
+      delete next[pid];
+      return next;
+    });
+    try {
+      await apiFetch(`/api/client/projects/${projectId}/selections/?catalog_product=${pid}`, { method: "DELETE" });
+      window.dispatchEvent(new CustomEvent(CART_EVENT, { detail: { source: "market", delta: -1 } }));
+      notify(`Removed ${p.name}`);
+    } catch (e) {
+      setChosen(prevChosen);
+      setLooseIds(prevLoose);
+      setSelectionMeta(prevMeta);
+      notify(e instanceof Error ? e.message : "Could not remove your selection", 4200);
+      load(true);
     }
   }
 
