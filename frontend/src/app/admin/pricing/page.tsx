@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { apiFetch, formatMoney } from "@/lib/api";
+import { apiFetch, apiFetchAll, formatMoney } from "@/lib/api";
 import { Button } from "@/components/ui/primitives";
 
 type Line = { id: number; name: string; colour: string; location: string; quantity: number; unit_price: number | null; manual: boolean };
@@ -11,31 +11,74 @@ type Phase = {
   colour_lines: { group: string; colour: string; lump_sum: number }[];
 };
 type Desk = { contract_ready: boolean; gst_ready: boolean; phases: Phase[] };
+type Draft = { quantity?: string; unit_price?: string };
 const NAMES: Record<string, string> = { sof: "External selections (SOF)", internal: "Internal selections" };
-const input = "w-28 rounded border border-stone-300 bg-white px-2 py-1 text-sm text-stone-900 disabled:bg-stone-100";
+const NEXT: Record<string, string> = {
+  draft: "Client is still choosing", submitted: "Price every line, then approve", changes_required: "Waiting for the client to resubmit",
+  awaiting_signature: "Waiting for the client to sign", approved: "Signed: ready to invoice", awaiting_payment: "Waiting for payment",
+  partially_paid: "Part paid", ready_to_order: "Ready to order",
+};
+const input = "w-28 rounded border bg-white px-2 py-1.5 text-sm text-stone-900 disabled:bg-stone-100";
 
 export default function PricingPage() {
   const [projects, setProjects] = useState<{ id: number; title: string }[]>([]);
   const [projectId, setProjectId] = useState("");
   const [desk, setDesk] = useState<Desk | null>(null);
+  const [drafts, setDrafts] = useState<Record<number, Draft>>({});
+  const [onlyUnpriced, setOnlyUnpriced] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const current = useRef(""); // ignore a slow reply for a project you have already left
+  const dirty = Object.keys(drafts).length;
+  const base = `/api/office/projects/${projectId}`;
+
+  async function load(id: string) {
+    try {
+      const data = await apiFetch<Desk>(`/api/office/projects/${id}/pricing/`);
+      if (current.current === id) setDesk(data);
+    } catch (e: any) {
+      if (current.current === id) setMessage(e.message);
+    }
+  }
+
+  function open(id: string) {
+    if (dirty && !window.confirm("Discard your unsaved prices?")) return;
+    current.current = id;
+    setProjectId(id); setDesk(null); setDrafts({}); setMessage("");
+    window.history.replaceState(null, "", id ? `?project=${id}` : window.location.pathname);
+    if (id) load(id);
+  }
 
   useEffect(() => {
-    apiFetch<any>("/api/supervisor/projects/")
-      .then((d) => setProjects(Array.isArray(d) ? d : d.results || []))
-      .catch((e) => setMessage(e.message));
+    apiFetchAll<any[]>("/api/supervisor/projects/").then(setProjects).catch((e) => setMessage(e.message));
+    const id = new URLSearchParams(window.location.search).get("project");
+    if (id) open(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const load = (id: string) =>
-    apiFetch<Desk>(`/api/office/projects/${id}/pricing/`).then(setDesk).catch((e) => setMessage(e.message));
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
-  async function run(work: () => Promise<unknown>, done: string) {
+  function edit(line: Line, key: keyof Draft, value: string) {
+    setDrafts((all) => {
+      const d: Draft = { ...all[line.id], [key]: value };
+      const saved = key === "quantity" ? line.quantity : line.unit_price;
+      if (value === "" || Number(value) === saved) delete d[key];
+      const next = { ...all, [line.id]: d };
+      if (!Object.keys(d).length) delete next[line.id];
+      return next;
+    });
+  }
+
+  async function run(work: () => Promise<string>) {
     setBusy(true);
     setMessage("");
     try {
-      await work();
-      setMessage(done);
+      setMessage(await work());
     } catch (e: any) {
       setMessage(e.message);
     }
@@ -43,86 +86,140 @@ export default function PricingPage() {
     setBusy(false);
   }
 
-  const save = (line: Line, body: object) =>
-    run(() => apiFetch(`/api/office/projects/${projectId}/pricing/${line.id}/`, { method: "PATCH", body: JSON.stringify(body) }), `Saved ${line.name}.`);
-  const act = (phase: string, action: string) =>
-    run(() => apiFetch(`/api/office/projects/${projectId}/selection-lifecycle/`, { method: "POST", body: JSON.stringify({ phase, action }) }), "Done.");
-  const invoice = (phase: string) =>
-    run(() => apiFetch(`/api/office/projects/${projectId}/invoices/`, { method: "POST", body: JSON.stringify({ phase }) }), "Invoice issued.");
+  const saveAll = () => run(async () => {
+    let saved = 0;
+    for (const [id, body] of Object.entries(drafts)) {
+      await apiFetch(`${base}/pricing/${id}/`, { method: "PATCH", body: JSON.stringify(body) });
+      setDrafts((all) => { const next = { ...all }; delete next[Number(id)]; return next; });
+      saved++;
+    }
+    return `Saved ${saved} line${saved === 1 ? "" : "s"}.`;
+  });
+
+  const reset = (line: Line) => run(async () => {
+    await apiFetch(`${base}/pricing/${line.id}/`, { method: "PATCH", body: JSON.stringify({ reset: true }) });
+    setDrafts((all) => { const next = { ...all }; delete next[line.id]; return next; });
+    return `${line.name} is back to the contract price.`;
+  });
+
+  function act(phase: string, action: string) {
+    let notes = "";
+    if (action === "request_changes") {
+      const answer = window.prompt("What should the client change?");
+      if (answer === null) return;
+      notes = answer;
+    } else if (!window.confirm("Approve these prices and send them to the client?")) return;
+    run(async () => {
+      await apiFetch(`${base}/selection-lifecycle/`, { method: "POST", body: JSON.stringify({ phase, action, notes }) });
+      return action === "approve" ? "Approved." : "Sent back to the client.";
+    });
+  }
+
+  const invoice = (phase: string) => run(async () => {
+    await apiFetch(`${base}/invoices/`, { method: "POST", body: JSON.stringify({ phase }) });
+    return "Invoice issued.";
+  });
+
+  const unpriced = desk?.phases.reduce((n, p) => n + p.lines.filter((l) => l.unit_price == null).length, 0) || 0;
 
   return (
-    <OfficeShell title="Pricing" subtitle="Set quantity and price (including GST) from the contract and tender">
-      <select
-        className="mb-4 w-full max-w-md rounded border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900"
-        value={projectId}
-        onChange={(e) => { setProjectId(e.target.value); setDesk(null); setMessage(""); if (e.target.value) load(e.target.value); }}
-      >
-        <option value="">Choose a project</option>
-        {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
-      </select>
+    <OfficeShell title="Pricing" subtitle="Enter quantities and prices (including GST), save, then approve">
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <select aria-label="Project" className="w-full max-w-md rounded border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900"
+          value={projectId} disabled={busy} onChange={(e) => open(e.target.value)}>
+          <option value="">Choose a project</option>
+          {projects.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
+        </select>
+        {desk && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={onlyUnpriced} onChange={(e) => setOnlyUnpriced(e.target.checked)} />
+            Only lines needing a price ({unpriced})
+          </label>
+        )}
+      </div>
       {message && <p role="status" className="mb-4 rounded border border-stone-300 bg-white px-3 py-2 text-sm text-stone-800">{message}</p>}
+      {projectId && !desk && !message && <p className="text-sm text-stone-500">Loading…</p>}
       {desk && !desk.contract_ready && <p className="mb-4 text-sm text-rose-700">Activate the client’s contract before invoicing.</p>}
       {desk && !desk.gst_ready && <p className="mb-4 text-sm text-rose-700">Set the GST rate in Settings before invoicing.</p>}
 
-      {desk?.phases.map((p) => (
-        <section key={p.phase} className="mb-6 rounded-2xl border border-stone-200 bg-white p-4 text-stone-900">
-          <h2 className="font-semibold">{NAMES[p.phase] || p.phase}</h2>
-          <p className="mb-3 text-xs text-stone-500">
-            Status: {p.status.replaceAll("_", " ")}{p.invoice_number && `, invoice ${p.invoice_number}`}
-          </p>
-          {!p.lines.length && <p className="text-sm text-stone-500">The client has not selected anything yet.</p>}
-          {!!p.lines.length && (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="text-xs text-stone-500">
-                  <tr><th className="py-2">Item</th><th>Quantity</th><th>Unit price</th><th className="text-right">Total</th><th /></tr>
-                </thead>
-                <tbody>
-                  {p.lines.map((l) => (
-                    <tr key={l.id} className="border-t border-stone-100">
-                      <td className="py-2 pr-3">
-                        <div className="font-medium">{l.name}</div>
-                        <div className="text-xs text-stone-500">{[l.colour, l.location].filter(Boolean).join(", ")}</div>
-                      </td>
-                      <td>
-                        <input key={`q${l.quantity}`} aria-label={`Quantity for ${l.name}`} type="number" min="0.01" step="0.01"
-                          className={input} defaultValue={l.quantity} disabled={!p.editable || busy}
-                          onBlur={(e) => Number(e.target.value) !== l.quantity && save(l, { quantity: e.target.value })} />
-                      </td>
-                      <td>
-                        <input key={`p${l.unit_price}`} aria-label={`Unit price for ${l.name}`} type="number" min="0" step="0.01"
-                          className={input} defaultValue={l.unit_price ?? ""} placeholder="Needs price" disabled={!p.editable || busy}
-                          onBlur={(e) => e.target.value !== "" && Number(e.target.value) !== l.unit_price && save(l, { unit_price: e.target.value })} />
-                      </td>
-                      <td className="text-right">{l.unit_price == null ? "—" : formatMoney(l.unit_price * l.quantity)}</td>
-                      <td className="pl-3 text-right">
-                        {l.manual && p.editable && (
-                          <button className="text-xs underline" disabled={busy} onClick={() => save(l, { reset: true })}>Use contract price</button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      {desk?.phases.map((p) => {
+        const missing = p.lines.filter((l) => l.unit_price == null).length;
+        const lines = onlyUnpriced ? p.lines.filter((l) => l.unit_price == null) : p.lines;
+        return (
+          <section key={p.phase} className="mb-6 rounded-2xl border border-stone-200 bg-white p-4 text-stone-900">
+            <h2 className="font-semibold">{NAMES[p.phase] || p.phase}</h2>
+            <p className="mb-3 text-xs text-stone-500">
+              {p.lines.length ? NEXT[p.status] || p.status.replaceAll("_", " ") : "The client has not selected anything yet."}
+              {p.invoice_number && `, invoice ${p.invoice_number}`}
+            </p>
+            {!!lines.length && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="text-xs text-stone-500">
+                    <tr><th className="py-2">Item</th><th>Quantity</th><th>Unit price</th><th className="text-right">Total</th><th /></tr>
+                  </thead>
+                  <tbody>
+                    {lines.map((l) => {
+                      const d = drafts[l.id] || {};
+                      const qty = d.quantity ?? String(l.quantity);
+                      const price = d.unit_price ?? (l.unit_price == null ? "" : String(l.unit_price));
+                      const field = (key: keyof Draft, value: string, label: string) => (
+                        <input type="number" min={key === "quantity" ? "0.01" : "0"} step="0.01" value={value}
+                          aria-label={`${label} for ${l.name}`} placeholder={key === "unit_price" ? "Needs price" : ""}
+                          className={`${input} ${d[key] !== undefined ? "border-amber-500 bg-amber-50" : "border-stone-300"}`}
+                          disabled={!p.editable || busy} onChange={(e) => edit(l, key, e.target.value)}
+                          onKeyDown={(e) => e.key === "Enter" && dirty && saveAll()} />
+                      );
+                      return (
+                        <tr key={l.id} className="border-t border-stone-100">
+                          <td className="py-2 pr-3">
+                            <div className="font-medium">{l.name}</div>
+                            <div className="text-xs text-stone-500">{[l.colour, l.location].filter(Boolean).join(", ")}</div>
+                          </td>
+                          <td>{field("quantity", qty, "Quantity")}</td>
+                          <td>{field("unit_price", price, "Unit price")}</td>
+                          <td className="text-right">{price === "" ? "—" : formatMoney(Number(price) * Number(qty))}</td>
+                          <td className="pl-3 text-right">
+                            {l.manual && p.editable && (
+                              <button type="button" className="text-xs underline" disabled={busy} onClick={() => reset(l)}>Use contract price</button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {p.colour_lines.map((c) => (
+              <div key={c.group} className="flex justify-between border-t border-stone-100 py-2 text-sm">
+                <span>Colour: {c.colour} ({c.group}), charged once</span><span>{formatMoney(c.lump_sum)}</span>
+              </div>
+            ))}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-stone-200 pt-3">
+              <strong>Saved upgrade total incl. GST: {formatMoney(p.total)}</strong>
+              <div className="flex flex-wrap items-center gap-2">
+                {p.status === "submitted" && missing > 0 && <span className="text-xs text-rose-700">{missing} still need a price</span>}
+                {["submitted", "awaiting_signature"].includes(p.status) && (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => act(p.phase, "request_changes")}>Request changes</Button>
+                )}
+                {p.status === "submitted" && (
+                  <Button size="sm" disabled={busy || !!dirty || missing > 0} onClick={() => act(p.phase, "approve")}>Approve and send to client</Button>
+                )}
+                {p.signed && !p.invoice_number && p.total > 0 && <Button size="sm" disabled={busy || !!dirty} onClick={() => invoice(p.phase)}>Generate invoice</Button>}
+              </div>
             </div>
-          )}
-          {p.colour_lines.map((c) => (
-            <div key={c.group} className="flex justify-between border-t border-stone-100 py-2 text-sm">
-              <span>Colour: {c.colour} ({c.group}), charged once</span><span>{formatMoney(c.lump_sum)}</span>
-            </div>
-          ))}
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-stone-200 pt-3">
-            <strong>Upgrade total incl. GST: {formatMoney(p.total)}</strong>
-            <div className="flex gap-2">
-              {["submitted", "awaiting_signature"].includes(p.status) && (
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => act(p.phase, "request_changes")}>Request changes</Button>
-              )}
-              {p.status === "submitted" && <Button size="sm" disabled={busy} onClick={() => act(p.phase, "approve")}>Approve and send to client</Button>}
-              {p.signed && !p.invoice_number && p.total > 0 && <Button size="sm" disabled={busy} onClick={() => invoice(p.phase)}>Generate invoice</Button>}
-            </div>
-          </div>
-        </section>
-      ))}
+          </section>
+        );
+      })}
+
+      {!!dirty && (
+        <div className="sticky bottom-3 flex items-center justify-end gap-3 rounded-2xl border border-amber-400 bg-amber-50 p-3 text-sm text-stone-900 shadow-lg">
+          <span className="mr-auto">{dirty} unsaved line{dirty === 1 ? "" : "s"}</span>
+          <button type="button" className="underline" disabled={busy} onClick={() => setDrafts({})}>Discard</button>
+          <Button size="sm" disabled={busy} onClick={saveAll}>{busy ? "Saving…" : "Save changes"}</Button>
+        </div>
+      )}
     </OfficeShell>
   );
 }
