@@ -18,7 +18,7 @@ def build_selection_summary(project, up_to_phase: str | None = None, status_filt
             "catalog_product",
             "approved_by",
         )
-        .prefetch_related("images")
+        .prefetch_related("images", "catalog_product__gallery_images")
         .order_by("phase", "sort_order", "id")
     )
     if up_to_phase and up_to_phase in PHASE_ORDER:
