@@ -69,7 +69,11 @@ export function CartButton() {
   useEffect(() => {
     load(false);
     const onCart = (e: Event) => {
-      const next = (e as CustomEvent).detail?.cart;
+      const { cart: next, delta } = (e as CustomEvent).detail || {};
+      if (!next && delta && lastCart && lastCartPid === pid) {
+        const totals = { ...lastCart.totals, count: Math.max(0, lastCart.totals.count + delta) };
+        setCart((lastCart = { ...lastCart, totals }));
+      }
       if (next) {
         seq.current++;
         setCart((lastCart = next)); // response already carries the cart
