@@ -85,18 +85,21 @@ export function ClientLuxuryShell({
   }
 
   // Close menus on navigation
-  // Load both marketplaces quietly in the background, so they open from the saved copy
+  // From the home page only, load the two marketplaces one after the other once the page has settled.
+  // Doing it on every page made two heavy downloads compete with the page the client asked for.
   useEffect(() => {
-    if (window.location.pathname.startsWith("/client/marketplace")) return;
-    const timer = window.setTimeout(() => {
+    if (window.location.pathname !== "/client") return;
+    let stopped = false;
+    const timer = window.setTimeout(async () => {
       const pinned = getActiveProjectId();
       for (const phase of ["sof", "internal"]) {
         const base = `/api/client/marketplace-bootstrap/?phase=${phase}`;
         const path = pinned ? `${base}&project=${pinned}` : base;
-        if (!peekCache(path, "client")) swrFetch(path, () => {}, { role: "client" }).catch(() => {});
+        if (stopped) return;
+        if (!peekCache(path, "client")) await swrFetch(path, () => {}, { role: "client" }).catch(() => {});
       }
-    }, 1000);
-    return () => window.clearTimeout(timer);
+    }, 3000);
+    return () => { stopped = true; window.clearTimeout(timer); };
   }, []);
 
   useEffect(() => {
