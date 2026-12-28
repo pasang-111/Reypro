@@ -16,7 +16,7 @@ from apps.projects.models import ReyproProject, SelectionCategoryItem, Selection
 from apps.projects.office_views import IsOffice
 from apps.projects.phase_utils import normalize_phase
 from apps.projects.pricing import (
-    apply_resolved_price, gst_rate, resolve_selection, split_gst, variation_breakdown,
+    apply_resolved_price, gst_rate, resolve_selection, split_gst, variation_breakdown, with_pricing_memo,
 )
 
 CENT = Decimal("0.01")
@@ -36,11 +36,12 @@ def _phase(item) -> str:
     return normalize_phase(item.phase) or item.phase or "internal"
 
 
+@with_pricing_memo
 def _payload(project):
     from apps.projects.invoicing import open_invoice_for_phase
 
     runs = {r.phase: r for r in SelectionPhaseRun.objects.filter(project=project)}
-    items = list(SelectionCategoryItem.objects.filter(project=project)
+    items = list(SelectionCategoryItem.objects.filter(project=project).select_related("selection_category")
                  .exclude(selection_status="cancelled").order_by("id"))
     phases = []
     for key in PHASES:
