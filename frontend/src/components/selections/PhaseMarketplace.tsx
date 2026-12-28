@@ -241,8 +241,6 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
   }
 
   const writes = useRef(0);
-  const syncTimer = useRef(0);
-  useEffect(() => () => window.clearTimeout(syncTimer.current), []);
   const load = useCallback(async (silent = false) => {
     // Ask for the SAME project the bag is showing, so "add" and "bag" can never disagree.
     const pinned = getActiveProjectId();
@@ -456,7 +454,6 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       (p.finishOptions?.length === 1 ? p.finishOptions[0] : undefined);
     const priced = phasePricingMode(phase) !== "none";
     writes.current++;
-    window.clearTimeout(syncTimer.current);
     setAdding(p.cardKey || String(pid));
     // Show the choice as selected straight away; rolled back below if the server refuses it
     setSelectionMeta((m) => {
@@ -495,8 +492,6 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         return next;
       });
       cartChanged(res?.cart);
-      // The response already holds the result, so re-download the catalogue only once picking pauses
-      syncTimer.current = window.setTimeout(() => load(true), 4000);
     } catch (e) {
       console.error(e);
       setChosen(prevChosen);
@@ -545,55 +540,18 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     writes.current++;
     setAdding(p.cardKey || String(pid));
     try {
-      await apiFetch(`/api/client/projects/${projectId}/selections/`, {
+      if (!meta?.selectionId) throw new Error("Still saving, try again in a moment.");
+      const cart = await apiFetch<any>(`/api/client/projects/${projectId}/cart/${meta.selectionId}/`, {
         method: "DELETE",
-        body: JSON.stringify({
-          catalog_product: pid,
-          selection_id: meta?.selectionId,
-          subcategory: p.subId,
-          selection_category: p.catId,
-        }),
       });
       notify(`Removed ${p.name}`);
-      cartChanged();
-      load(true);
+      cartChanged(cart); // no catalogue re-download: the screen is already correct
     } catch (e) {
       console.error(e);
       setChosen(prevChosen);
       setLooseIds(prevLoose);
       setSelectionMeta(prevMeta);
       notify(e instanceof Error ? e.message : "Could not unselect", 4200);
-    } finally {
-      setAdding(null);
-    }
-  }
-
-  async function changeQty(p: MarketProduct, quantity: number) {
-    if (!projectId) return;
-    const pid = Number(p.baseProductId ?? p.id);
-    const meta = selectionMeta[pid];
-    if (!meta || meta.approved) {
-      notify(meta?.approved ? "Approved selections cannot be edited." : "Select the product first.");
-      return;
-    }
-    const q = Math.max(1, Number(quantity) || 1);
-    setSelectionMeta({ ...selectionMeta, [pid]: { ...meta, quantity: q } });
-    setAdding(p.cardKey || String(pid));
-    try {
-      await apiFetch(`/api/client/projects/${projectId}/selections/`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          catalog_product: pid,
-          selection_id: meta.selectionId,
-          quantity: q,
-        }),
-      });
-      notify(`Quantity updated to ${q}`);
-      cartChanged();
-    } catch (e) {
-      console.error(e);
-      setSelectionMeta({ ...selectionMeta, [pid]: meta });
-      notify(e instanceof Error ? e.message : "Could not update quantity", 4200);
     } finally {
       setAdding(null);
     }
@@ -663,7 +621,6 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       locked,
       onChoose: (colour: string) => choose(withColour(p, colour, sofFree), colour),
       onRemove: () => unselect(p),
-      onQuantity: (n: number) => changeQty(p, n),
     };
   };
 
@@ -795,7 +752,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
 
             <div className="space-y-10">
               {Array.from(groups, ([key, g]) => (
-                <section key={key}>
+                <section key={key} className="[content-visibility:auto] [contain-intrinsic-size:auto_32rem]">
                   <h2 className="mb-3 text-lg font-bold text-stone-900">{g.title}</h2>
                   <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                     {g.items.map((p) => (
