@@ -18,9 +18,11 @@ Approve logic (per line, decided server-side from the contract package):
 """
 from __future__ import annotations
 
-from apps.projects.pricing import with_pricing_memo
-
+import logging
 from decimal import Decimal
+
+from apps.core import email_utils
+from apps.projects.pricing import with_pricing_memo
 
 from django.db import transaction
 from rest_framework import status
@@ -39,8 +41,12 @@ from .client_views import (
     _get_client_project,
     _release_reopened_approvals,
 )
-from .models import ColourGroup, ProjectColourSelection, SelectionCategoryItem, SelectionPhaseRun
+from .models import (
+    ColourGroup, ProjectColourSelection, ProjectInvoiceLine, SelectionCategoryItem, SelectionPhaseRun,
+)
 from .serializers import SelectionCategoryItemSerializer
+
+logger = logging.getLogger(__name__)
 
 CART_STATUSES = ("draft", "changes_required")
 IN_REVIEW_STATUSES = ("submitted", "awaiting_signature")
@@ -74,7 +80,9 @@ def _lines(items, request):
     for item, row in zip(items, data):
         unit = _d(item.unit_price)
         state = (item.price_state or "").lower()
-        if state not in ("included", "upgrade"):
+        if item.unit_price is None:
+            state = "quote"  # not priced yet: never show it as "Included"
+        elif state not in ("included", "upgrade"):
             state = "upgrade" if unit > 0 else "included"
         row = dict(row)
         row["state"] = state
@@ -144,6 +152,7 @@ def build_cart(project, request) -> dict:
         locked = acc.get("state") == "locked"
         run = runs.get(ph)
         up = [l for l in lines if l["state"] == "upgrade"]
+        quoted = sum(1 for l in lines if l["state"] == "quote")
         phases.append({
             "phase": ph,
             "label": PHASE_LABEL.get(ph, ph.title()),
@@ -151,7 +160,8 @@ def build_cart(project, request) -> dict:
             "locked": locked,
             "lock_reason": acc.get("reason", "") if locked else "",
             "lines": lines,
-            "included_count": len(lines) - len(up),
+            "included_count": len(lines) - len(up) - quoted,
+            "quote_count": quoted,
             "upgrade_count": len(up),
             "upgrade_total": float(sum(_d(l["line_total"]) for l in up)),
             "needs_colour": [c for c in colour_todo] if ph == "internal" else [],
@@ -159,11 +169,16 @@ def build_cart(project, request) -> dict:
         })
     phases.sort(key=lambda p: 0 if p["phase"] == "sof" else 1)
 
+    # Colour charges already on an invoice are not owed again
     colour_total = 0.0
     try:
-        colour_total = float(variation_breakdown(project).get("colour_total") or 0)
+        billed = set(ProjectInvoiceLine.objects.filter(invoice__project=project, line_type="colour")
+                     .exclude(invoice__status="void").values_list("description", flat=True))
+        colour_total = float(sum(
+            c["lump_sum"] for c in variation_breakdown(project).get("colour_lines", [])
+            if f"Colour: {c['colour']} ({c['group']})" not in billed))
     except Exception:
-        pass
+        logger.exception("colour total failed for project %s", project.pk)
     all_lines = [l for p in phases for l in p["lines"]]
     upgrade_total = float(sum(_d(l["line_total"]) for l in all_lines if l["state"] == "upgrade"))
     return {
@@ -180,6 +195,7 @@ def build_cart(project, request) -> dict:
             "grand_total": upgrade_total + colour_total,
         },
         "in_review_count": len(review_items),
+        "in_review": _lines(review_items, request),
         "colour_todo": colour_todo,
     }
 
@@ -191,6 +207,7 @@ class ClientCartView(APIView):
         project = _get_client_project(request.user, pk)
         if not project:
             return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        _release_reopened_approvals(project)
         return Response(build_cart(project, request))
 
 
@@ -213,10 +230,10 @@ class ClientCartAddView(APIView):
         ):
             return Response({"detail": "catalog_product is required."}, status=status.HTTP_400_BAD_REQUEST)
 
-        before = {i.id: i.name for i in _items_qs(project) if (i.selection_status or "draft") in CART_STATUSES}
+        open_lines = SelectionCategoryItem.objects.filter(project=project, selection_status__in=CART_STATUSES)
+        before = dict(open_lines.values_list("id", "name"))
         view = ClientProjectSelectionsView()
         view.request = request
-        view._quiet = True
         try:
             with transaction.atomic():
                 item = view._create_item(project, dict(request.data))
@@ -230,7 +247,7 @@ class ClientCartAddView(APIView):
         if item is None:
             return Response({"detail": "Could not add this product."}, status=status.HTTP_400_BAD_REQUEST)
 
-        after = {i.id for i in _items_qs(project) if (i.selection_status or "draft") in CART_STATUSES}
+        after = set(open_lines.all().values_list("id", flat=True))
         replaced = [name for iid, name in before.items() if iid not in after]
         cart = build_cart(project, request)
         line = next((l for p in cart["phases"] for l in p["lines"] if l["id"] == item.id), None)
@@ -302,7 +319,7 @@ class ClientCartCheckoutView(APIView):
                 errors.append({"phase": ph, "detail": reason})
                 continue
             try:
-                run = submit_phase(project, ph, actor=request.user)
+                run = submit_phase(project, ph, actor=request.user, send_email=False)
             except ValueError as exc:
                 errors.append({"phase": ph, "detail": str(exc)})
                 continue
@@ -312,7 +329,12 @@ class ClientCartCheckoutView(APIView):
                 "has_upgrades": run.has_upgrades,
                 "skip_invoice": run.skip_invoice,
             })
+        if submitted:
+            email_utils.notify_selections_submitted(
+                project, [s["phase"] for s in submitted], actor=request.user)
         body = {"submitted": submitted, "errors": errors, "cart": build_cart(project, request)}
+        if not submitted:
+            body["detail"] = " ".join(e["detail"] for e in errors) or "There is nothing new to submit."
         return Response(body, status=status.HTTP_200_OK if submitted else status.HTTP_400_BAD_REQUEST)
 
 
