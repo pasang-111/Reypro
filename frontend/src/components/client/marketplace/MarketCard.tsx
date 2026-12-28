@@ -145,7 +145,6 @@ export type ChoiceProps = {
   locked: boolean;
   onChoose: (colour: string) => void;
   onRemove: () => void;
-  onQuantity: (q: number) => void;
 };
 
 /** Main button plus quantity / remove, shared by the card and the detail view. */
