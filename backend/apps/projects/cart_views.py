@@ -216,6 +216,9 @@ class ClientCartAddView(APIView):
 
     Adding another product to a category that already holds an unapproved choice replaces
     it (one product per category/subcategory) - the response says what was replaced.
+
+    Quiet: no office email. Email only on checkout / stage submit.
+    Returns a light payload by default; pass ?full=1 for the full cart (slower).
     """
 
     permission_classes = [IsAuthenticated]
@@ -249,9 +252,27 @@ class ClientCartAddView(APIView):
 
         after = set(open_lines.all().values_list("id", flat=True))
         replaced = [name for iid, name in before.items() if iid not in after]
-        cart = build_cart(project, request)
-        line = next((l for p in cart["phases"] for l in p["lines"] if l["id"] == item.id), None)
-        return Response({"added": line, "replaced": replaced, "cart": cart}, status=status.HTTP_201_CREATED)
+
+        # Light response by default — full cart only when ?full=1
+        want_full = str(request.query_params.get("full") or "").lower() in ("1", "true", "yes")
+
+        row = SelectionCategoryItemSerializer(item, context={"request": request}).data
+        unit = _d(item.unit_price)
+        state = (item.price_state or "").lower()
+        if item.unit_price is None:
+            state = "quote"
+        elif state not in ("included", "upgrade"):
+            state = "upgrade" if unit > 0 else "included"
+        row = dict(row)
+        row["state"] = state
+        row["line_total"] = float(unit * _d(item.quantity)) if state == "upgrade" else 0.0
+        row["colour_swatch"] = item.colour_finish.swatch if item.colour_finish_id else ""
+        row["is_quote"] = bool(item.is_custom_item)
+
+        body = {"added": row, "replaced": replaced}
+        if want_full:
+            body["cart"] = build_cart(project, request)
+        return Response(body, status=status.HTTP_201_CREATED)
 
 
 class ClientCartItemView(APIView):
