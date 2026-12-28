@@ -744,13 +744,13 @@ class ClientCatalogProductsView(APIView):
     def get(self, request):
         from apps.projects.catalog_cache import cached_get
 
-        return cached_get(request, "client-products", lambda: self._build(request))
+        return cached_get(request, "client-products-v2", lambda: self._build(request))
 
     def _build(self, request):
         from apps.projects.serializers import CatalogProductListSerializer
 
         qs = CatalogProduct.objects.filter(is_active=True).select_related(
-            "brand", "selection_category", "subcategory"
+            "brand", "selection_category__parent", "subcategory"
         )
         project, brand_id, err = _scope_from_request(request)
         if err:
