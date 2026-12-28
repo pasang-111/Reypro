@@ -412,7 +412,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     return null;
   }
 
-  async function choose(p: MarketProduct, picked?: string) {
+    async function choose(p: MarketProduct, picked?: string) {
     if (!projectId) return;
     const accessRow = access.find((a) => a.phase === phase);
     const isLocked = accessRow?.state === "locked" || accessRow?.is_locked;
@@ -463,6 +463,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       return next;
     });
     try {
+      // Light response (no full cart rebuild) — faster UI update. No email on add.
       const res = await apiFetch<any>(`/api/client/projects/${projectId}/cart/add/`, {
         method: "POST",
         body: JSON.stringify({
@@ -491,7 +492,10 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         if (res?.added) next[pid] = { selectionId: res.added.id, quantity: 1, colour };
         return next;
       });
-      cartChanged(res?.cart);
+      // Only push full cart if server included it (?full=1); otherwise keep optimistic UI
+      if (res?.cart) {
+        cartChanged(res.cart);
+      }
     } catch (e) {
       console.error(e);
       setChosen(prevChosen);
@@ -499,59 +503,6 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       setSelectionMeta(prevMeta);
       notify(e instanceof Error ? e.message : "Could not save your selection", 4200);
       load(true); // make sure the screen matches what is really saved
-    } finally {
-      setAdding(null);
-    }
-  }
-
-  async function unselect(p: MarketProduct) {
-    if (!projectId) return;
-    const accessRow = access.find((a) => a.phase === phase);
-    const isLocked = accessRow?.state === "locked" || accessRow?.is_locked;
-    if (isLocked) {
-      notify(accessRow?.reason || "This phase is locked.", 4200);
-      return;
-    }
-    const pid = Number(p.baseProductId ?? p.id);
-    const meta = selectionMeta[pid];
-    if (meta?.approved) {
-      notify("This selection is approved and cannot be changed.");
-      return;
-    }
-    const slot = slotKeyFor(p);
-    const prevChosen = chosen;
-    const prevLoose = looseIds;
-    const prevMeta = selectionMeta;
-
-    // Optimistic
-    if (slot) {
-      const next = { ...chosen };
-      if (next[slot] === pid) delete next[slot];
-      setChosen(next);
-    } else {
-      const next = new Set(looseIds);
-      next.delete(pid);
-      setLooseIds(next);
-    }
-    const nextMeta = { ...selectionMeta };
-    delete nextMeta[pid];
-    setSelectionMeta(nextMeta);
-
-    writes.current++;
-    setAdding(p.cardKey || String(pid));
-    try {
-      if (!meta?.selectionId) throw new Error("Still saving, try again in a moment.");
-      const cart = await apiFetch<any>(`/api/client/projects/${projectId}/cart/${meta.selectionId}/`, {
-        method: "DELETE",
-      });
-      notify(`Removed ${p.name}`);
-      cartChanged(cart); // no catalogue re-download: the screen is already correct
-    } catch (e) {
-      console.error(e);
-      setChosen(prevChosen);
-      setLooseIds(prevLoose);
-      setSelectionMeta(prevMeta);
-      notify(e instanceof Error ? e.message : "Could not unselect", 4200);
     } finally {
       setAdding(null);
     }
