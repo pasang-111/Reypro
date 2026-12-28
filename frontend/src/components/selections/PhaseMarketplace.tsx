@@ -459,6 +459,11 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       next[pid] = { selectionId: 0, quantity: 1, colour };
       return next;
     });
+    // Move the bag count on the click itself; the server confirms (or we correct it) afterwards.
+    const isNew = slot ? !prevChosen[slot] : !prevLoose.has(pid);
+    window.dispatchEvent(new CustomEvent(CART_EVENT, {
+      detail: { source: "market", delta: isNew ? 1 : 0, pending: true },
+    }));
     try {
       // Light response (no full cart rebuild) — faster UI update. No email on add.
       const res = await apiFetch<any>(`/api/client/projects/${projectId}/cart/add/`, {
@@ -489,17 +494,15 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
         if (res?.added) next[pid] = { selectionId: res.added.id, quantity: 1, colour };
         return next;
       });
-      // The add response is light (no cart), so tell the bag to update: count now, lines in the background.
-      const sameProduct = !!slot && prevChosen[slot] === pid; // colour change only
-      window.dispatchEvent(new CustomEvent(CART_EVENT, {
-        detail: { source: "market", delta: sameProduct ? 0 : 1 - (res?.replaced?.length || 0) },
-      }));
+      // confirmed: refresh the bag's lines in the background
+      window.dispatchEvent(new CustomEvent(CART_EVENT, { detail: { source: "market" } }));
     } catch (e) {
       console.error(e);
       setChosen(prevChosen);
       setLooseIds(prevLoose);
       setSelectionMeta(prevMeta);
       notify(e instanceof Error ? e.message : "Could not save your selection", 4200);
+      window.dispatchEvent(new CustomEvent(CART_EVENT, { detail: { source: "market" } })); // restore the count
       load(true); // make sure the screen matches what is really saved
     } finally {
       setAdding(null);
@@ -603,7 +606,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       quantity: saved?.quantity || 1,
       approved: selected && !!saved?.approved,
       swaps: !selected && !!slot && !!chosen[slot],
-      loading: adding === String(pid),
+      loading: adding === String(pid) && !selected, // already shown as selected
       locked,
       onChoose: (colour: string) => choose(withColour(p, colour, sofFree), colour),
       onRemove: () => unselect(p),
