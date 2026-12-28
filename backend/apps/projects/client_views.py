@@ -990,6 +990,7 @@ class ClientProjectSelectionsView(APIView):
         data = SelectionCategoryItemSerializer(qs, many=True, context={"request": request}).data
         return Response(data)
 
+    @with_pricing_memo  # saving lines never changes contract/price data, so read each once
     def post(self, request, pk):
         project = _get_client_project(request.user, pk)
         if not project:
