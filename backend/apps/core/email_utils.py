@@ -13,6 +13,7 @@ import mimetypes
 import os
 import re
 import threading
+from contextlib import contextmanager
 from contextvars import ContextVar
 from email.mime.image import MIMEImage
 from typing import Iterable
@@ -27,6 +28,18 @@ logger = logging.getLogger(__name__)
 
 # Addresses already emailed while handling the current request (see action_mail.py)
 sent_this_request: ContextVar = ContextVar("sent_this_request", default=None)
+
+_muted: ContextVar = ContextVar("email_muted", default=False)
+
+
+@contextmanager
+def muted():
+    """Keep in-app notices but send no email (for files the system generates itself)."""
+    token = _muted.set(True)
+    try:
+        yield
+    finally:
+        _muted.reset(token)
 
 
 def _brand_obj(project=None, brand=None):
@@ -210,7 +223,7 @@ def send_action_email(
       - filesystem path (str), or
       - (filename, content_bytes, mime_type)
     """
-    if not to_email:
+    if not to_email or _muted.get():
         return False
 
     b = brand or _brand_obj(project) or _brand_for_recipient(to_email)
@@ -701,5 +714,46 @@ def notify_approval_decision(project, stage, approved: bool, actor=None, note: s
             cta_path="/client/selections",
             brand_name=brand,
             brand=b,
+            project=project,
+        )
+
+
+def notify_selections_submitted(project, phases: list[str], actor=None):
+    """ONE email per person per submit, however many phases and items it covers."""
+    from django.db.models import Q
+
+    from apps.core.action_mail import _admins
+    from apps.projects.models import SelectionCategoryItem
+    from apps.projects.phase_utils import phase_filter_values
+
+    values = [v for p in phases for v in (phase_filter_values(p) or [p])]
+    lines = list(SelectionCategoryItem.objects.filter(
+        Q(phase__in=values), project=project, selection_status="submitted", is_approved=False,
+    ).order_by("sort_order", "id"))
+    name = _project_label(project)
+    total = sum((l.unit_price or 0) * l.quantity for l in lines)
+    details = [f"Project: {name}", f"Items: {len(lines)}", f"Upgrades: ${total:,.2f} incl. GST"]
+    details += [f"{l.name}{f' ({l.colour})' if l.colour else ''}" for l in lines[:20]]
+    if len(lines) > 20:
+        details.append(f"...and {len(lines) - 20} more")
+
+    client = getattr(project, "client", None)
+    staff = [getattr(project, "site_supervisor", None), getattr(project, "selection_coordinator", None)]
+    staff += list(_admins(project))
+    seen = set()
+    for user, is_client in [(client, True)] + [(u, False) for u in staff]:
+        address = (getattr(user, "email", "") or "").lower()
+        if not address or address in seen:
+            continue
+        seen.add(address)
+        send_action_email(
+            to_email=user.email,
+            subject=f"Selections submitted: {name}",
+            greeting_name=user.first_name or "",
+            intro=("We received your selections and will review them shortly." if is_client
+                   else f"Selections on {name} are ready for review."),
+            details=details,
+            cta_label="Track progress" if is_client else "Open approvals",
+            cta_path="/client/progress" if is_client else "/admin/approvals",
             project=project,
         )
