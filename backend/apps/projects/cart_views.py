@@ -223,6 +223,7 @@ class ClientCartAddView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @with_pricing_memo  # an add never changes contract/price data, so read each once
     def post(self, request, pk):
         project = _get_client_project(request.user, pk)
         if not project:
