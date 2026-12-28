@@ -993,7 +993,47 @@ class CatalogProductListSerializer(serializers.ModelSerializer):
             "is_upgrade",
             "is_active",
             "sort_order",
+            "category_id",
+            "category_icon",
+            "category_description",
+            "category_sort_order",
+            "subcategory_sort_order",
         ]
+
+    # The picker groups its grid by these. Without category_id every product lands in one group.
+    category_id = serializers.SerializerMethodField()
+    category_icon = serializers.SerializerMethodField()
+    category_description = serializers.SerializerMethodField()
+    category_sort_order = serializers.SerializerMethodField()
+    subcategory_sort_order = serializers.SerializerMethodField()
+
+    @staticmethod
+    def _top(obj):
+        cat = obj.selection_category if obj.selection_category_id else None
+        return cat.parent if cat and cat.parent_id else cat
+
+    def get_category_id(self, obj):
+        cat = self._top(obj)
+        return cat.pk if cat else None
+
+    def get_category_label(self, obj):
+        cat = self._top(obj)
+        return cat.label if cat else ""
+
+    def get_category_icon(self, obj):
+        cat = self._top(obj)
+        return cat.icon if cat else ""
+
+    def get_category_description(self, obj):
+        cat = self._top(obj)
+        return cat.description if cat else ""
+
+    def get_category_sort_order(self, obj):
+        cat = self._top(obj)
+        return cat.sort_order if cat else 9999
+
+    def get_subcategory_sort_order(self, obj):
+        return obj.subcategory.sort_order if obj.subcategory_id else 0
 
     def get_images(self, obj):
         # Colour-tagged photos so the card can swap on colour click (prefetched: no extra queries)
