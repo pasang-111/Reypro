@@ -1,1280 +1,1784 @@
-"use client";
+import logging
+"""
+Staff CRUD for clients (role=client users).
+Mounted at /api/supervisor/clients/
+"""
+from apps.projects.pricing import with_pricing_memo
+from apps.accounts.credentials import send_credentials, temp_password
+from apps.accounts.signals import no_welcome_email
+from django.contrib.auth import get_user_model
+from django.db import transaction
+from django.db.models import Count, Q
+from rest_framework import status, viewsets
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework import serializers
 
-/**
- * Guided selection picker — shared by the client portal and staff Selection Studio.
- *
- *   1. Category tiles   (progress: "3 of 7 categories chosen")
- *   2. Sub-category rail (only when a category has sub-categories)
- *   3. Product cards     (colour swatches, Included / +Upgrade)
- *   4. Review drawer     (quantities, totals, save / submit)
- *
- * Same props and same API calls as before — only the experience changed.
- */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch, unwrap, formatMoney, mediaUrl, cn, peekCache, storeCache } from "@/lib/api";
-import type { CatalogProduct, SelectionItem, SelectionPhase } from "@/lib/types";
-import { PHASE_LABELS } from "@/lib/types";
-import { phasePricingMode, normalizePhase } from "@/lib/stages";
-import { Confetti, ProgressBar } from "@/components/ui/delight";
+from apps.accounts.models import UserProfile, Role
+from apps.accounts.permissions import IsSiteSupervisor
+from apps.brands.models import CompanyBrand
+from apps.projects.serializers import (
+    ReyproProjectListSerializer,
+    ClientReyproProjectDetailSerializer,
+    ApprovalStageSerializer,
+    CatalogProductSerializer,
+    CatalogProductListSerializer,
+    SelectionCategorySerializer,
+    SelectionCategoryItemSerializer,
+)
 
-export type PickerLine = {
-  key: string;
-  catalog_product_id: number;
-  name: string;
-  colour: string;
-  id?: number;
-  unit_price: number;
-  quantity: number;
-  unit: string;
-  image_url?: string;
-  is_upgrade?: boolean;
-  package_tier?: string;
-  product_code?: string;
-  selection_category?: number | null;
-  /** Top-level category id used for grouping / progress */
-  category_id?: number | null;
-  category_label?: string;
-  subcategory_id?: number | null;
-  subcategory_label?: string;
-  /** Linked catalog variant / colour finish when colour-specific pricing applies */
-  variant_id?: number | null;
-  colour_finish_id?: number | null;
-};
-
-/** One product per folder: the subcategory when there is one, else the category. */
-export function groupKeyOf(l: { category_id?: number | null; subcategory_id?: number | null }): string {
-  return l.subcategory_id ? `s${l.subcategory_id}` : `c${l.category_id ?? 0}`;
-}
-
-type Props = {
-  projectId: number;
-  phase: SelectionPhase;
-  staffMode?: boolean;
-  locked?: boolean;
-  canRequestChanges?: boolean;
-  onSubmitted?: () => void;
-};
-
-type CategoryNode = {
-  id: number; // 0 = uncategorised
-  label: string;
-  icon: string;
-  description: string;
-  sort: number;
-  products: CatalogProduct[];
-  subs: { id: number; label: string; sort: number; count: number }[];
-};
-
-const UNCATEGORISED = 0;
-
-function lineKey(productId: number, colour: string) {
-  return `${productId}::${(colour || "").toLowerCase()}`;
-}
-function isNonPricedPhase(phase: string) {
-  return phasePricingMode(phase) === "none";
-}
-/** @deprecated use isNonPricedPhase — SOF (incl. windows) is non-priced */
-function isSofPhase(phase: string) {
-  return isNonPricedPhase(phase);
-}
-function effectivePrice(phase: string, raw: number | null | undefined) {
-  if (isNonPricedPhase(phase)) return 0;
-  return Number(raw || 0);
-}
+User = get_user_model()
 
 
-const COLOUR_HEX: Record<string, string> = {
-  white: "#ffffff", "pure white": "#fbfbfa", ivory: "#f6f1e3", cream: "#f3ead2", natural: "#e7dcc3",
-  black: "#1c1917", charcoal: "#3b3835", graphite: "#4b4947", grey: "#9ca3af", gray: "#9ca3af",
-  "light grey": "#d4d4d8", "dark grey": "#52525b", silver: "#c7c9cc", stone: "#b9b09f",
-  beige: "#d9c9a8", sand: "#d8c39a", taupe: "#a99985", brown: "#7c5a3c", oak: "#b88a52",
-  walnut: "#5a3e2b", timber: "#a47a4a", blue: "#3b6fb6", navy: "#1f2f4d", green: "#4a7c59",
-  sage: "#9caf88", red: "#b4382f", terracotta: "#c2694a", gold: "#c9a227", brass: "#b5933a",
-  bronze: "#8c6a3b", chrome: "#d4d7da", "matte black": "#222222", "brushed nickel": "#b5b7b9",
-};
-function colourDot(name: string): string | null {
-  const k = name.trim().toLowerCase();
-  if (COLOUR_HEX[k]) return COLOUR_HEX[k];
-  // match on any known word inside e.g. "Dune White Gloss"
-  for (const word of Object.keys(COLOUR_HEX)) {
-    if (word.length > 3 && k.includes(word)) return COLOUR_HEX[word];
-  }
-  return null;
-}
+class ClientSerializer(serializers.ModelSerializer):
+    role = serializers.CharField(source="profile.role", read_only=True)
+    phone = serializers.CharField(source="profile.phone", required=False, allow_blank=True)
+    notes = serializers.CharField(source="profile.notes", required=False, allow_blank=True)
+    is_client = serializers.BooleanField(source="profile.is_client", read_only=True)
+    brand_ids = serializers.PrimaryKeyRelatedField(
+        source="profile.brands",
+        many=True,
+        queryset=CompanyBrand.objects.all(),
+        required=False,
+    )
+    brand_names = serializers.SerializerMethodField()
+    project_count = serializers.IntegerField(read_only=True, required=False)
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
-type FinishOpt = {
-  id?: number | null;
-  name: string;
-  swatch?: string;
-  state?: string;
-  effective_state?: string;
-  unit_price?: number | null;
-  price_inc_gst?: number | null;
-  colour_lump_sum?: number | null;
-  variant_id?: number | null;
-  image_url?: string;
-};
+    class Meta:
+        model = User
+        fields = [
+            "id",
+            "email",
+            "first_name",
+            "last_name",
+            "is_active",
+            "role",
+            "phone",
+            "notes",
+            "is_client",
+            "brand_ids",
+            "brand_names",
+            "project_count",
+            "password",
+            "date_joined",
+            "last_login",
+        ]
+        read_only_fields = ("date_joined", "last_login")
 
-function finishOptionsFor(p: CatalogProduct & { finish_options?: FinishOpt[] }): FinishOpt[] {
-  const raw = (p as any).finish_options as FinishOpt[] | undefined;
-  if (Array.isArray(raw) && raw.length) return raw;
-  // Legacy colour_options → synthetic options (same price)
-  const names = coloursForLegacy(p);
-  return names.map((name) => ({
-    name,
-    state: (p as any).state || (p.is_upgrade ? "upgrade" : "included"),
-    unit_price: effectivePriceLegacy(p),
-    price_inc_gst: effectivePriceLegacy(p),
-    colour_lump_sum: (p as any).colour_lump_sum ?? null,
-    variant_id: (p as any).variant_id ?? null,
-  }));
-}
+    def get_brand_names(self, obj):
+        profile = getattr(obj, "profile", None)
+        if not profile:
+            return []
+        return [b.name for b in profile.brands.all()]  # prefetched
 
-function coloursForLegacy(p: CatalogProduct): string[] {
-  const raw = p.colour_options as unknown;
-  if (Array.isArray(raw) && raw.length) return raw.map(String);
-  if (typeof raw === "string" && raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length) return parsed.map(String);
-    } catch {
-      const split = raw.split(",").map((s) => s.trim()).filter(Boolean);
-      if (split.length) return split;
-    }
-  }
-  return ["Default"];
-}
+    def validate_email(self, value):
+        value = (value or "").strip().lower()
+        if not value:
+            raise serializers.ValidationError("Email is required.")
+        qs = User.objects.filter(email__iexact=value)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError("An account with this email already exists.")
+        return value
 
-function coloursFor(p: CatalogProduct): string[] {
-  const opts = finishOptionsFor(p as any);
-  if (opts.length) return opts.map((o) => o.name);
-  return coloursForLegacy(p);
-}
+    def create(self, validated_data):
+        profile_data = validated_data.pop("profile", {})
+        brands = profile_data.pop("brands", [])
+        # Blank = generate one; it is emailed to the new user
+        password = validated_data.pop("password", None) or temp_password()
+        email = validated_data["email"]
 
-function effectivePriceLegacy(p: CatalogProduct): number {
-  const n = Number((p as any).unit_price ?? (p as any).price_inc_gst ?? 0);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function finishForColour(p: CatalogProduct, colour: string): FinishOpt | null {
-  const opts = finishOptionsFor(p as any);
-  const key = (colour || "").toLowerCase();
-  return opts.find((o) => (o.name || "").toLowerCase() === key) || opts[0] || null;
-}
-
-/** Pick the product photo tagged with this colour; fall back to the main image. */
-function photoForColour(p: CatalogProduct, colour?: string): string {
-  const main = mediaUrl((p as any).display_image_url || (p as any).image_url, 480);
-  const imgs = Array.isArray((p as any).images) ? ((p as any).images as any[]) : [];
-  const key = (colour || "").trim().toLowerCase();
-  const fin = finishOptionsFor(p as any).find((o) => (o.name || "").toLowerCase() === key);
-  const own = fin?.image_url;
-  if (own) return mediaUrl(own, 480);
-  if (!key || !imgs.length) return main;
-  const norm = (im: any) => ({
-    url: mediaUrl(typeof im === "string" ? im : im?.url || im?.display_url || im?.image_url || "", 480),
-    label: String(typeof im === "string" ? "" : im?.colour_label || "").trim().toLowerCase(),
-    finish: typeof im === "string" ? null : im?.colour_finish ?? null,
-  });
-  const list = imgs.map(norm).filter((x) => x.url);
-  const hit =
-    (fin?.id ? list.find((x) => x.finish === fin.id) : undefined) ||
-    list.find((x) => x.label && x.label === key) ||
-    list.find((x) => x.label && (x.label.includes(key) || key.includes(x.label)));
-  return hit ? hit.url : main;
-}
-
-function ProductImage({ src, name, icon }: { src?: string; name: string; icon?: string }) {
-  const [failed, setFailed] = useState(false);
-  if (!src || failed) {
-    return (
-      <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[var(--rc-gold-soft)] to-stone-100">
-        <span className="text-4xl opacity-60">{icon || name.slice(0, 1)}</span>
-      </div>
-    );
-  }
-  // eslint-disable-next-line @next/next/no-img-element
-  return <img src={src} alt={name} loading="lazy" className="h-full w-full object-cover" onError={() => setFailed(true)} />;
-}
-
-import { CART_EVENT } from "@/components/client/CartButton";
-import { setActiveProjectId } from "@/lib/stages";
-
-export function SelectionPicker({
-  projectId,
-  phase,
-  staffMode = false,
-  locked = false,
-  canRequestChanges = true,
-  onSubmitted,
-}: Props) {
-  const [products, setProducts] = useState<CatalogProduct[]>([]);
-  const [cart, setCart] = useState<Record<string, PickerLine>>({});
-  /** Colour the user is hovering / last clicked per product → swaps the card photo */
-  const [previewColour, setPreviewColour] = useState<Record<number, string>>({});
-  const [savedKeys, setSavedKeys] = useState<string>("");
-  const [search, setSearch] = useState("");
-  const [activeCat, setActiveCat] = useState<number | null>(null); // null = overview
-  const [activeSub, setActiveSub] = useState<number | "all">("all");
-  const [onlyIncluded, setOnlyIncluded] = useState(false);
-  const [reviewOpen, setReviewOpen] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [celebrate, setCelebrate] = useState(0);
-  const [justSubmitted, setJustSubmitted] = useState(false);
-  const [bump, setBump] = useState(0);
-  /** Client requested changes on an approved phase — unlocks picker until re-submit */
-  const [changeRequested, setChangeRequested] = useState(false);
-  const [requestingChange, setRequestingChange] = useState(false);
-  const [requestSent, setRequestSent] = useState(false);
-  const [requestNote, setRequestNote] = useState("");
-  const topRef = useRef<HTMLDivElement>(null);
-
-  // Approved/locked phases stay read-only for clients until they (or staff) reopen.
-  // After "Request changes", client can edit and must re-submit for staff re-approval.
-  const readOnly = locked && !staffMode && !changeRequested;
-
-  /* ── load ─────────────────────────────────── */
-  // The catalogue (hundreds of priced products) does not change when the cart does, so a cart
-  // change only re-reads the selections. Re-downloading the whole catalogue after every click is
-  // what made the grid reload and flicker.
-  const productsRef = useRef<CatalogProduct[]>([]);
-  const load = useCallback(async (selectionsOnly: boolean | Event = false) => {
-    const onlySelections = selectionsOnly === true && productsRef.current.length > 0;
-    try {
-      // Only products ASSIGNED to this project are offered.
-      const catPath = staffMode
-        ? `/api/supervisor/catalog-products/?phase=${phase}&project=${projectId}`
-        : `/api/client/catalog-products/?phase=${phase}&project=${projectId}`;
-      const selPath = staffMode
-        ? `/api/supervisor/projects/${projectId}/selections/?phase=${phase}`
-        : `/api/client/projects/${projectId}/selections/?phase=${phase}`;
-      // Reuse the last catalogue for this project + phase so reopening the studio doesn't wait for
-      // hundreds of products again. Selections are always read fresh.
-      const role = staffMode ? "staff" : "client";
-      const cached = onlySelections ? undefined : peekCache<any>(catPath, role);
-      const catalogP = onlySelections
-        ? null
-        : apiFetch<any>(catPath).then((fresh) => {
-            storeCache(catPath, role, fresh);
-            return fresh;
-          });
-      let freshArrived = false;
-      // Once painted from the cache, swap in the fresh catalogue when it arrives
-      if (cached) {
-        catalogP
-          ?.then((fresh) => {
-            const list = unwrap<CatalogProduct>(fresh);
-            freshArrived = true;
-            productsRef.current = list;
-            setProducts(list);
-          })
-          .catch(() => {});
-      }
-      const [prods, sels] = await Promise.all([cached ?? catalogP, apiFetch<any>(selPath)]);
-      const productList = prods ? unwrap<CatalogProduct>(prods) : productsRef.current;
-      const selList = unwrap<SelectionItem>(sels);
-      if (prods && !freshArrived) {
-        productsRef.current = productList;
-        setProducts(productList);
-      }
-
-      const byId = new Map(productList.map((p) => [p.id, p]));
-      const next: Record<string, PickerLine> = {};
-      for (const s of selList) {
-        const pid = (s as any).catalog_product || 0;
-        const colour = s.colour || "";
-        const key = lineKey(pid || s.id, colour);
-        const prod = pid ? byId.get(pid) : undefined;
-        next[key] = {
-          key,
-          id: s.id,
-          catalog_product_id: pid,
-          colour_finish_id: (s as any).colour_finish ?? null,
-          variant_id: (s as any).catalog_variant ?? null,
-          name: s.name,
-          colour,
-          unit_price: effectivePrice(phase, s.unit_price),
-          quantity: Number(s.quantity || 1),
-          unit: s.unit || "ea",
-          image_url: s.display_image_url || s.image_url,
-          product_code: s.product_code,
-          selection_category: s.selection_category,
-          category_id: prod?.category_id ?? null,
-          category_label: prod?.category_label || s.category_label || "",
-          subcategory_id: prod?.subcategory_id ?? null,
-          subcategory_label: prod?.subcategory_label || "",
-        };
-      }
-      setCart(next);
-      setSavedKeys(snapshot(next));
-    } catch (e: any) {
-      setError(e?.message || "Failed to load catalogue");
-    } finally {
-      setLoading(false);
-    }
-  }, [projectId, phase, staffMode]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  // keep the header bag on the project this picker is adding to
-  useEffect(() => {
-    if (!staffMode) setActiveProjectId(projectId);
-  }, [projectId, staffMode]);
-
-  /* ── derived: category tree ───────────────── */
-  const tree = useMemo<CategoryNode[]>(() => {
-    const map = new Map<number, CategoryNode>();
-    for (const p of products) {
-      const id = p.category_id || UNCATEGORISED;
-      let node = map.get(id);
-      if (!node) {
-        node = {
-          id,
-          label: p.category_label || "More to explore",
-          icon: p.category_icon || "",
-          description: p.category_description || "",
-          sort: p.category_sort_order ?? 9999,
-          products: [],
-          subs: [],
-        };
-        map.set(id, node);
-      }
-      node.products.push(p);
-      if (p.subcategory_id) {
-        let sub = node.subs.find((s) => s.id === p.subcategory_id);
-        if (!sub) {
-          sub = { id: p.subcategory_id, label: p.subcategory_label || "", sort: p.subcategory_sort_order ?? 0, count: 0 };
-          node.subs.push(sub);
-        }
-        sub.count += 1;
-      }
-    }
-    const list = Array.from(map.values());
-    list.forEach((n) => n.subs.sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label)));
-    return list.sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label));
-  }, [products]);
-
-  const cartLines = useMemo(() => Object.values(cart), [cart]);
-  const inCartIds = useMemo(() => new Set(cartLines.map((l) => l.catalog_product_id)), [cartLines]);
-
-  // category id -> count of selected lines
-  const pickedByCat = useMemo(() => {
-    const m = new Map<number, number>();
-    for (const l of cartLines) {
-      const id = l.category_id || UNCATEGORISED;
-      m.set(id, (m.get(id) || 0) + 1);
-    }
-    return m;
-  }, [cartLines]);
-
-  const chosenCats = tree.filter((c) => (pickedByCat.get(c.id) || 0) > 0).length;
-  const upgradeTotal = cartLines.reduce(
-    (sum, l) => sum + (l.unit_price > 0 ? l.unit_price * l.quantity : 0),
-    0
-  );
-  const dirty = snapshot(cart) !== savedKeys;
-
-  // When parent reports unlocked (staff reopened), clear local change-request flag
-  useEffect(() => {
-    if (!locked) {
-      setChangeRequested(false);
-      setRequestSent(false);
-      setRequestNote("");
-    }
-  }, [locked]);
-
-  // keep a browser warning while there are unsaved changes
-  useEffect(() => {
-    if (!dirty || readOnly) return;
-    const h = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", h);
-    return () => window.removeEventListener("beforeunload", h);
-  }, [dirty, readOnly]);
-
-  const q = search.trim().toLowerCase();
-  const searching = q.length > 0;
-  const catNode = activeCat === null ? null : tree.find((c) => c.id === activeCat) || null;
-
-  const PAGE = 36;
-  const [shown, setShown] = useState(PAGE);
-  const visibleProducts = useMemo(() => {
-    let list: CatalogProduct[];
-    if (searching) list = products;
-    else if (catNode) list = catNode.products;
-    else list = [];
-    if (!searching && activeSub !== "all") list = list.filter((p) => p.subcategory_id === activeSub);
-    if (onlyIncluded) list = list.filter((p) => !(p.is_upgrade || effectivePrice(phase, p.unit_price) > 0));
-    if (searching) {
-      list = list.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          (p.supplier || "").toLowerCase().includes(q) ||
-          (p.sku || "").toLowerCase().includes(q) ||
-          (p.category_label || "").toLowerCase().includes(q) ||
-          (p.subcategory_label || "").toLowerCase().includes(q)
-      );
-    }
-    return list;
-  }, [products, catNode, activeSub, onlyIncluded, searching, q]);
-  useEffect(() => setShown(PAGE), [catNode, activeSub, onlyIncluded, q]);
-
-  /* ── actions ──────────────────────────────── */
-  function openCategory(id: number) {
-    setActiveCat(id);
-    setActiveSub("all");
-    setOnlyIncluded(false);
-    setSearch("");
-    window.setTimeout(() => topRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 30);
-  }
-
-  function nextCategory() {
-    const idx = tree.findIndex((c) => c.id === activeCat);
-    const next = tree[idx + 1];
-    if (next) openCategory(next.id);
-    else {
-      setActiveCat(null);
-      setReviewOpen(true);
-    }
-  }
-
-  // Client changes save at once; staff keep the draft-then-save flow.
-  async function cartCall(path: string, method: string, body?: object) {
-    setError(null);
-    setSaving(true);
-    try {
-      const res: any = await apiFetch(`/api/client/projects/${projectId}/cart/${path}`, { method, body: body && JSON.stringify(body) });
-      if (res?.replaced?.length) setNotice(`Replaced ${res.replaced.join(", ")}.`);
-      window.dispatchEvent(new Event(CART_EVENT));
-    } catch (e: any) {
-      setError(e?.message || "Could not update your cart");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // reload after any cart change, including ones made in the header drawer
-  useEffect(() => {
-    if (staffMode) return;
-    const onCart = () => {
-      load(true);
-    };
-    window.addEventListener(CART_EVENT, onCart);
-    return () => window.removeEventListener(CART_EVENT, onCart);
-  }, [load, staffMode]);
-
-  function toggle(p: CatalogProduct, colour: string) {
-    const fin = finishForColour(p, colour);
-    const finPrice = fin ? Number(fin.unit_price ?? fin.price_inc_gst ?? p.unit_price ?? 0) : Number(p.unit_price ?? 0);
-    if (fin && fin.state === "unavailable") return;
-    if (readOnly) return;
-    const key = lineKey(p.id, colour);
-    setCart((prev) => {
-      if (prev[key]) {
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      }
-      // One product per folder (subcategory, or category if it has none):
-      // picking a new one swaps out the previous choice in that folder.
-      const g = groupKeyOf({ category_id: p.category_id ?? null, subcategory_id: p.subcategory_id ?? null });
-      const base: Record<string, PickerLine> = {};
-      for (const [k, l] of Object.entries(prev)) {
-        if (l.catalog_product_id && groupKeyOf(l) === g) continue;
-        base[k] = l;
-      }
-      return {
-        ...base,
-        [key]: {
-          key,
-          catalog_product_id: p.id,
-          name: p.name,
-          colour,
-          unit_price: effectivePrice(phase, finPrice),
-          variant_id: fin?.variant_id ?? (p as any).variant_id ?? null,
-          colour_finish_id: fin?.id ?? null,
-          quantity: 1,
-          unit: p.unit || "ea",
-          image_url: (fin?.image_url) || p.display_image_url || p.image_url,
-          is_upgrade: (fin?.state === "upgrade") || p.is_upgrade,
-          package_tier: p.package_tier,
-          product_code: p.sku || p.product_code,
-          selection_category: p.selection_category,
-          category_id: p.category_id ?? null,
-          category_label: p.category_label,
-          subcategory_id: p.subcategory_id ?? null,
-          subcategory_label: p.subcategory_label,
-        },
-      };
-    });
-    setBump((b) => b + 1);
-  }
-
-  function setQty(key: string, qty: number) {
-    if (readOnly) return;
-    const id = cart[key]?.id;
-    if (!staffMode && id) return void cartCall(`${id}/`, "PATCH", { quantity: Math.max(1, qty) });
-    setCart((prev) => {
-      if (!prev[key]) return prev;
-      return { ...prev, [key]: { ...prev[key], quantity: Math.max(1, Math.min(999, qty)) } };
-    });
-  }
-
-  function removeLine(key: string) {
-    if (readOnly) return;
-    const id = cart[key]?.id;
-    if (!staffMode && id) return void cartCall(`${id}/`, "DELETE");
-    setCart((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-  }
-
-  const stageKeyForPhase = (p: SelectionPhase) => {
-    const stageMap: Record<string, string> = {
-      sof_external: "sof_external",
-      product_selection: "harvey_norman",
-      windows: "sof_external",
-    };
-    return stageMap[p];
-  };
-
-  /**
-   * Client asks the team to reopen an approved / locked phase.
-   * This only NOTIFIES staff. The phase stays locked until an admin reopens it;
-   * the client is then notified and can edit and re-submit.
-   */
-  async function requestChanges() {
-    if (staffMode || !locked) return;
-    setRequestingChange(true);
-    setError(null);
-    try {
-      const stage = stageKeyForPhase(phase);
-      if (!stage) throw new Error("Unknown phase");
-      const res: any = await apiFetch(
-        `/api/client/projects/${projectId}/stages/${stage}/request-changes/`,
-        {
-          method: "POST",
-          body: JSON.stringify({ message: requestNote.trim() }),
-        }
-      );
-      setRequestSent(true);
-      setNotice(
-        res?.detail || "Request sent. Our team will reopen this phase and notify you."
-      );
-      window.setTimeout(() => setNotice(null), 6000);
-    } catch (e: any) {
-      setError(
-        e?.message || "Could not send your request — please try again or contact your project team."
-      );
-    } finally {
-      setRequestingChange(false);
-    }
-  }
-
-  async function save(submit = false) {
-    if (readOnly) {
-      setError("This phase is locked.");
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const lines = cartLines.map((l) => ({
-        catalog_product: l.catalog_product_id || null,
-        name: l.name,
-        colour: l.colour,
-        // without these the server re-prices the line with no colour
-        colour_finish: l.colour_finish_id ?? undefined,
-        variant: l.variant_id ?? undefined,
-        unit_price: effectivePrice(phase, l.unit_price),
-        quantity: l.quantity,
-        unit: l.unit,
-        product_code: l.product_code,
-        selection_category: l.selection_category,
-        phase,
-        image_url: l.image_url,
-      }));
-      const path = staffMode
-        ? `/api/supervisor/projects/${projectId}/selections/bulk/`
-        : `/api/client/projects/${projectId}/selections/bulk/`;
-      await apiFetch(path, {
-        method: "POST",
-        body: JSON.stringify({ phase, lines, replace: true }),
-      });
-
-      if (submit && !staffMode) {
-        const stage = stageKeyForPhase(phase);
-        if (stage) {
-          await apiFetch(`/api/client/projects/${projectId}/stages/${stage}/submit/`, {
-            method: "POST",
-            body: JSON.stringify({}),
-          });
-        }
-      }
-      if (submit && !staffMode) {
-        setChangeRequested(false);
-        setJustSubmitted(true);
-        setCelebrate((c) => c + 1);
-      } else {
-        setNotice("Selections saved.");
-        window.setTimeout(() => setNotice(null), 3000);
-      }
-      setReviewOpen(false);
-      await load();
-      onSubmitted?.();
-    } catch (e: any) {
-      setError(e?.message || "Save failed");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  /* ── render ───────────────────────────────── */
-  if (loading && products.length === 0 && !justSubmitted) {
-    return (
-      <div className="space-y-6">
-        <div className="rc-skeleton h-12 w-2/3" />
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {[0, 1, 2, 3, 4, 5].map((i) => (
-            <div key={i} className="rc-skeleton h-44" />
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  if (justSubmitted) {
-    return (
-      <div className="rc-bounce-in rc-luxe mx-auto max-w-xl rounded-3xl p-10 text-center">
-        <Confetti fire={celebrate} />
-        <div className="relative z-[1]">
-          <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-gradient-to-b from-[#e8cf7a] to-[var(--rc-gold)] text-4xl text-[var(--rc-charcoal)] shadow-rc-gold">
-            ✓
-          </div>
-          <h2 className="mt-6 font-display text-3xl font-semibold">Beautifully done.</h2>
-          <p className="mt-3 text-sm text-stone-300">
-            Your {PHASE_LABELS[phase] || "selections"} are with our team. We’ll review them and let you know —
-            approval unlocks your next step.
-          </p>
-          <div className="mt-6 flex flex-wrap justify-center gap-3">
-            <a
-              href="/client/selections"
-              className="rounded-xl bg-gradient-to-b from-[#d4b03a] to-[var(--rc-gold)] px-6 py-3 text-sm font-bold text-[var(--rc-charcoal)] shadow-rc-gold"
-            >
-              Back to my steps
-            </a>
-            <button
-              type="button"
-              onClick={() => setJustSubmitted(false)}
-              className="rounded-xl border border-white/25 px-5 py-3 text-sm font-semibold text-white/90 hover:bg-white/10"
-            >
-              Review my choices
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const showProducts = searching || catNode !== null;
-
-  return (
-    <div className="relative pb-28" ref={topRef}>
-      <Confetti fire={celebrate} />
-
-      {/* Header: progress + search */}
-      <div className="mb-6 grid gap-4 lg:grid-cols-[1fr_auto] lg:items-end">
-        <div>
-          <h2 className="font-display text-2xl font-semibold text-[var(--rc-charcoal)]">
-            {PHASE_LABELS[phase] || phase}
-          </h2>
-          <p className="mt-1 text-sm text-stone-500">
-            {readOnly
-              ? "This step is locked. If you need to change your selections, send a request and our team will reopen it for you."
-              : changeRequested
-              ? "Editing unlocked. Update your choices and submit again for staff re-approval."
-              : tree.length > 1
-              ? "Pick a category, choose your finishes, then review. Saved items stay in your cart as Draft. Submit when ready — office reviews, then you sign any upgrades. Fully included packages skip invoice and payment."
-              : "Choose your products and colours. Saved items stay in your cart as Draft. Submit when ready — office reviews, then you sign any upgrades. Fully included packages skip invoice and payment."}
-          </p>
-          {readOnly && !staffMode && canRequestChanges && (
-            requestSent ? (
-              <p className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-900">
-                Request sent. Our team has been notified and will reopen this step shortly.
-              </p>
-            ) : (
-              <div className="mt-3 max-w-md space-y-2">
-                <textarea
-                  value={requestNote}
-                  onChange={(e) => setRequestNote(e.target.value)}
-                  rows={2}
-                  placeholder="What would you like to change? (optional)"
-                  className="w-full rounded-xl border border-sky-200 bg-white px-3 py-2 text-sm"
-                />
-                <button
-                  type="button"
-                  disabled={requestingChange}
-                  onClick={() => requestChanges()}
-                  className="rounded-xl border border-sky-300 bg-sky-50 px-4 py-2 text-sm font-semibold text-sky-900 transition hover:bg-sky-100 disabled:opacity-50"
-                >
-                  {requestingChange ? "Sending…" : "Request to reopen this step"}
-                </button>
-              </div>
+        with no_welcome_email():  # the login-details email replaces it
+            user = User.objects.create_user(
+                username=email.split("@")[0][:30] + str(User.objects.count()),
+                email=email,
+                password=password,
+                first_name=validated_data.get("first_name", ""),
+                last_name=validated_data.get("last_name", ""),
+                is_active=validated_data.get("is_active", True),
             )
-          )}
-          {tree.length > 0 && (
-            <div className="mt-4 max-w-md">
-              <ProgressBar
-                value={chosenCats}
-                max={tree.length}
-                label={`${chosenCats} of ${tree.length} categories chosen`}
-                right={cartLines.length ? `${cartLines.length} selected` : "Nothing selected yet"}
-                tone={chosenCats === tree.length ? "emerald" : "gold"}
-              />
-            </div>
-          )}
-        </div>
-        <div className="relative w-full lg:w-80">
-          <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400">⌕</span>
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search any product, brand or code…"
-            className="w-full rounded-2xl border border-[var(--rc-border)] bg-white py-3 pl-9 pr-9 text-sm shadow-rc-sm transition focus:border-[var(--rc-gold)] focus:outline-none focus:ring-2 focus:ring-[var(--rc-gold-glow)]"
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch("")}
-              aria-label="Clear search"
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
-            >
-              ✕
-            </button>
-          )}
-        </div>
-      </div>
+            profile, _ = UserProfile.objects.get_or_create(
+                user=user,
+                defaults={
+                    "role": Role.CLIENT,
+                    "phone": profile_data.get("phone", ""),
+                    "notes": profile_data.get("notes", ""),
+                    "is_client": True,
+                    "is_reypro": True,
+                },
+            )
+            # Force client role for this endpoint
+            profile.role = Role.CLIENT
+            profile.is_client = True
+            profile.phone = profile_data.get("phone", profile.phone)
+            profile.notes = profile_data.get("notes", profile.notes)
+            profile.save()
+            if brands:
+                profile.brands.set(brands)
+        send_credentials(user, password)
+        return user
 
-      {error && (
-        <div role="alert" className="rc-fade-up mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="rc-fade-up mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          ✓ {notice}
-        </div>
-      )}
+    def update(self, instance, validated_data):
+        profile_data = validated_data.pop("profile", {})
+        brands = profile_data.pop("brands", None)
+        password = validated_data.pop("password", None)
 
-      {/* ── Level 1: category tiles ── */}
-      {!showProducts && (
-        <>
-          {tree.length === 0 ? (
-            <div className="rounded-3xl border border-dashed border-stone-300 bg-white py-16 text-center">
-              <div className="text-4xl">🛋️</div>
-              <p className="mt-3 font-display text-lg font-semibold">Nothing to choose from yet</p>
-              <p className="mt-1 text-sm text-stone-500">Our team is still preparing the catalogue for this step.</p>
-            </div>
-          ) : (
-            <div className="rc-stagger-auto grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {tree.map((c) => {
-                const picked = pickedByCat.get(c.id) || 0;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    data-done={picked > 0}
-                    onClick={() => openCategory(c.id)}
-                    className="rc-tile group flex flex-col rounded-3xl border border-[var(--rc-border)] bg-white p-5 text-left shadow-rc-sm"
-                  >
-                    <div className="flex items-start justify-between">
-                      <span
-                        className={cn(
-                          "flex h-14 w-14 items-center justify-center rounded-2xl text-2xl transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-3",
-                          picked > 0
-                            ? "bg-gradient-to-b from-[#e8cf7a] to-[var(--rc-gold)]"
-                            : "bg-[var(--rc-charcoal)] text-white"
-                        )}
-                      >
-                        {picked > 0 && !c.icon ? "✓" : c.icon || "◆"}
-                      </span>
-                      {picked > 0 ? (
-                        <span className="rc-pop rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700">
-                          ✓ {picked} chosen
-                        </span>
-                      ) : (
-                        <span className="rounded-full bg-stone-100 px-2.5 py-1 text-xs font-semibold text-stone-500">
-                          {c.products.length} options
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="mt-4 font-display text-xl font-semibold text-stone-900">{c.label}</h3>
-                    {c.description && <p className="mt-1 line-clamp-2 text-sm text-stone-500">{c.description}</p>}
-                    {c.subs.length > 0 && (
-                      <div className="mt-3 flex flex-wrap gap-1.5">
-                        {c.subs.slice(0, 4).map((s) => (
-                          <span key={s.id} className="rounded-full bg-[var(--rc-gold-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--rc-gold-hover)]">
-                            {s.label}
-                          </span>
-                        ))}
-                        {c.subs.length > 4 && (
-                          <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] text-stone-500">
-                            +{c.subs.length - 4}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    <span className="mt-4 text-sm font-semibold text-[var(--rc-gold-hover)]">
-                      {picked > 0 ? "Keep exploring" : "Start here"} →
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </>
-      )}
+        for attr in ("email", "first_name", "last_name", "is_active"):
+            if attr in validated_data:
+                setattr(instance, attr, validated_data[attr])
+        if password:
+            instance.set_password(password)
+        instance.save()
 
-      {/* ── Level 2/3: sub-categories + products ── */}
-      {showProducts && (
-        <div className="rc-fade-up">
-          {/* breadcrumb */}
-          <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
-            <button
-              type="button"
-              onClick={() => {
-                setSearch("");
-                setActiveCat(null);
-              }}
-              className="rounded-full border border-[var(--rc-border)] bg-white px-3 py-1.5 font-medium text-stone-600 transition hover:border-[var(--rc-gold)] hover:bg-[var(--rc-gold-soft)]"
-            >
-              ← All categories
-            </button>
-            {searching ? (
-              <span className="font-semibold text-stone-800">
-                Results for “{search}” <span className="text-stone-400">({visibleProducts.length})</span>
-              </span>
-            ) : (
-              catNode && (
-                <>
-                  <span className="text-stone-300">›</span>
-                  <span className="font-semibold text-stone-800">
-                    {catNode.icon} {catNode.label}
-                  </span>
-                </>
-              )
-            )}
-          </div>
+        profile = getattr(instance, "profile", None)
+        if profile is None:
+            profile = UserProfile.objects.create(
+                user=instance, role=Role.CLIENT, is_client=True
+            )
+        if "phone" in profile_data:
+            profile.phone = profile_data["phone"]
+        if "notes" in profile_data:
+            profile.notes = profile_data["notes"]
+        # Keep as client on this endpoint
+        profile.role = Role.CLIENT
+        profile.is_client = True
+        profile.save()
+        if brands is not None:
+            profile.brands.set(brands)
+        if password:
+            send_credentials(instance, password)
+        return instance
 
-          {/* sub-category rail */}
-          {!searching && catNode && catNode.subs.length > 0 && (
-            <div className="no-scrollbar -mx-1 mb-4 flex gap-2 overflow-x-auto px-1 pb-1">
-              {[{ id: "all" as const, label: "All", count: catNode.products.length }, ...catNode.subs].map((s) => {
-                const active = activeSub === s.id;
-                const pickedHere =
-                  s.id === "all"
-                    ? 0
-                    : cartLines.filter((l) => l.subcategory_label === s.label && l.category_id === catNode.id).length;
-                return (
-                  <button
-                    key={String(s.id)}
-                    type="button"
-                    onClick={() => setActiveSub(s.id)}
-                    className={cn(
-                      "shrink-0 rounded-full border px-4 py-2 text-sm font-semibold transition active:scale-[0.97]",
-                      active
-                        ? "rc-pop border-[var(--rc-charcoal)] bg-[var(--rc-charcoal)] text-white shadow-rc-md"
-                        : "border-[var(--rc-border)] bg-white text-stone-600 hover:border-[var(--rc-gold)]"
-                    )}
-                  >
-                    {s.label}
-                    <span className={cn("ml-1.5 text-xs", active ? "text-[var(--rc-gold)]" : "text-stone-400")}>
-                      {s.count}
-                    </span>
-                    {pickedHere > 0 && <span className="ml-1.5 text-xs text-emerald-500">●</span>}
-                  </button>
-                );
-              })}
-            </div>
-          )}
 
-          <div className="mb-4 flex items-center justify-between">
-            <label className="flex cursor-pointer items-center gap-2 text-sm text-stone-600">
-              <input
-                type="checkbox"
-                checked={onlyIncluded}
-                onChange={(e) => setOnlyIncluded(e.target.checked)}
-                className="h-4 w-4 accent-[var(--rc-gold)]"
-              />
-              Show only included items
-            </label>
-          </div>
+class ClientViewSet(viewsets.ModelViewSet):
+    """
+    GET    /api/supervisor/clients/
+    POST   /api/supervisor/clients/
+    GET    /api/supervisor/clients/{id}/
+    PATCH  /api/supervisor/clients/{id}/
+    PUT    /api/supervisor/clients/{id}/
+    DELETE /api/supervisor/clients/{id}/  (soft-deactivate if projects exist)
+    """
+    permission_classes = [IsAuthenticated, IsSiteSupervisor]
+    serializer_class = ClientSerializer
+    search_fields = ["email", "first_name", "last_name", "profile__phone"]
+    ordering = ["email"]
 
-          {visibleProducts.length === 0 ? (
-            <div className="rounded-3xl border border-dashed border-stone-300 bg-white py-14 text-center text-stone-500">
-              No products match. Try another sub-category or clear your search.
-            </div>
-          ) : (
-            <>
-            <div className="rc-stagger-auto grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {visibleProducts.slice(0, shown).map((p) => {
-                const colours = coloursFor(p);
-                const finishOpts = finishOptionsFor(p as any);
-                // Default display price from first available finish or product
-                const defaultFinish = finishOpts.find((f) => f.state !== "unavailable") || finishOpts[0];
-                const price = effectivePrice(
-                  phase,
-                  defaultFinish?.unit_price ?? defaultFinish?.price_inc_gst ?? p.unit_price
-                );
-                const upgrade = !isSofPhase(phase) && (
-                  (defaultFinish?.state === "upgrade") ||
-                  p.is_upgrade ||
-                  price > 0
-                );
-                const selected = inCartIds.has(p.id);
-                return (
-                  <div
-                    key={p.id}
-                    className={cn(
-                      "rc-zoom group flex flex-col overflow-hidden rounded-3xl border bg-white shadow-rc-sm transition duration-300 hover:-translate-y-1 hover:shadow-rc-lg",
-                      selected ? "border-[var(--rc-gold)] ring-2 ring-[var(--rc-gold)]/40" : "border-[var(--rc-border)]"
-                    )}
-                  >
-                    <div className="relative aspect-[4/3] overflow-hidden bg-stone-100">
-                      <ProductImage key={photoForColour(p, previewColour[p.id])} src={photoForColour(p, previewColour[p.id])} name={p.name} icon={p.category_icon} />
-                      <div className="absolute left-3 top-3">
-                        {upgrade ? (
-                          <span className="rounded-full bg-[var(--rc-charcoal)]/90 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[var(--rc-gold)] backdrop-blur">
-                            + Upgrade {price > 0 ? formatMoney(price) : ""}
-                          </span>
-                        ) : (
-                          <span className="rounded-full bg-emerald-600/95 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-white">
-                            Included
-                          </span>
-                        )}
-                      </div>
-                      {selected && (
-                        <span className="rc-pop absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-full bg-[var(--rc-gold)] text-sm font-bold text-[var(--rc-charcoal)] shadow-rc-gold">
-                          ✓
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-1 flex-col p-4">
-                      {(searching || !catNode) && p.category_label && (
-                        <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-[var(--rc-gold-hover)]">
-                          {p.category_label}
-                          {p.subcategory_label ? ` › ${p.subcategory_label}` : ""}
-                        </div>
-                      )}
-                      <div className="line-clamp-2 font-display text-base font-semibold leading-snug text-stone-900">
-                        {p.name}
-                      </div>
-                      <div className="mt-0.5 text-xs text-stone-500">
-                        {[p.supplier, p.sku].filter(Boolean).join(" · ")}
-                      </div>
-                      {p.description && <p className="mt-2 line-clamp-2 text-xs text-stone-500">{p.description}</p>}
+    def get_queryset(self):
+        qs = (
+            User.objects.filter(
+                Q(profile__role=Role.CLIENT) | Q(profile__is_client=True),
+                is_staff=False,
+                is_superuser=False,
+            )
+            .select_related("profile")
+            .prefetch_related("profile__brands")
+            .annotate(project_count=Count("reypro_projects", distinct=True))
+        )
+        q = (self.request.query_params.get("search") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(email__icontains=q)
+                | Q(first_name__icontains=q)
+                | Q(last_name__icontains=q)
+                | Q(profile__phone__icontains=q)
+            )
+        active = self.request.query_params.get("is_active")
+        if active in ("1", "true", "True"):
+            qs = qs.filter(is_active=True)
+        elif active in ("0", "false", "False"):
+            qs = qs.filter(is_active=False)
+        return qs.order_by("email")
 
-                      {!staffMode ? (
-                        <button type="button" disabled={readOnly || saving || inCartIds.has(p.id)}
-                          onClick={() => cartCall("add/", "POST", { catalog_product: p.id })}
-                          className="mt-4 rounded-xl bg-[var(--rc-charcoal)] py-2 text-sm font-semibold text-white disabled:opacity-50">
-                          {inCartIds.has(p.id) ? "In your cart" : "Add to cart"}
-                        </button>
-                      ) : (
-                      <div className="mt-4">
-                        <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-stone-400">
-                          {colours.length > 1 || colours[0] !== "Default" ? "Colour" : "Select"}
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {colours.map((c) => {
-                            const on = !!cart[lineKey(p.id, c)];
-                            const fin = finishForColour(p, c);
-                            const dot = (fin?.swatch && fin.swatch.startsWith("#")) ? fin.swatch : colourDot(c);
-                            const finState = fin?.state || fin?.effective_state || "";
-                            const finPrice = Number(fin?.unit_price ?? fin?.price_inc_gst ?? 0) || 0;
-                            const unavailable = finState === "unavailable";
-                            return (
-                              <button
-                                key={c}
-                                type="button"
-                                aria-pressed={on}
-                                disabled={readOnly || unavailable}
-                                onClick={() => { setPreviewColour((m) => ({ ...m, [p.id]: c })); toggle(p, c); }}
-                                onMouseEnter={() => setPreviewColour((m) => ({ ...m, [p.id]: c }))}
-                                title={unavailable ? `${c} — not in package` : (finPrice > 0 ? `${c} · +$${finPrice}` : c)}
-                                className={cn(
-                                  "flex items-center gap-1.5 rounded-full border py-1 pl-1.5 pr-3 text-xs font-medium transition active:scale-[0.95]",
-                                  on
-                                    ? "rc-pop border-[var(--rc-charcoal)] bg-[var(--rc-charcoal)] text-white"
-                                    : unavailable
-                                    ? "border-stone-200 bg-stone-50 text-stone-400 line-through"
-                                    : "border-[var(--rc-border)] bg-white text-stone-700 hover:border-[var(--rc-gold)]",
-                                  (readOnly || unavailable) && "cursor-not-allowed opacity-60"
-                                )}
-                              >
-                                <span
-                                  className="flex h-5 w-5 items-center justify-center rounded-full border border-black/10 text-[10px]"
-                                  style={{ background: dot || "linear-gradient(135deg,#e7e5e4,#fafaf9)" }}
-                                >
-                                  {on ? <span className={dot && isLight(dot) ? "text-stone-900" : "text-white"}>✓</span> : null}
-                                </span>
-                                <span className="max-w-[7rem] truncate">{c === "Default" ? "Choose" : c}</span>
-                                {!unavailable && finPrice > 0 && !isSofPhase(phase) ? (
-                                  <span className={cn("text-[10px]", on ? "text-amber-200" : "text-orange-600")}>
-                                    +{finPrice}
-                                  </span>
-                                ) : null}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            {visibleProducts.length > shown && (
-              <div className="mt-6 text-center">
-                <button type="button" onClick={() => setShown((n) => n + PAGE)}
-                  className="rounded-xl border border-stone-300 bg-white px-5 py-2.5 text-sm font-semibold text-stone-700 hover:border-[var(--rc-gold)]">
-                  Show more ({visibleProducts.length - shown} left)
-                </button>
-              </div>
-            )}
-          </>
-          )}
+    def destroy(self, request, *args, **kwargs):
+        """
+        DELETE /clients/{id}/            -> permanently deletes the client AND their projects
+        DELETE /clients/{id}/?soft=true  -> only deactivates the account
+        """
+        profile = getattr(request.user, "profile", None)
+        if not (request.user.is_superuser or (profile and profile.role in ("admin", "office"))):
+            return Response({"detail": "Only admin/office can delete clients."}, status=403)
+        instance = self.get_object()
+        if instance.pk == request.user.pk:
+            return Response({"detail": "You cannot delete your own account."}, status=400)
+        if request.query_params.get("soft") in ("1", "true", "True"):
+            instance.is_active = False
+            instance.save(update_fields=["is_active"])
+            return Response({"detail": "Client deactivated.", "id": instance.id, "is_active": False})
+        UserProfile.objects.filter(user=instance).delete()
+        instance.delete()  # projects cascade via ReyproProject.client
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
-          {!searching && catNode && (
-            <div className="mt-8 flex justify-end">
-              <button
-                type="button"
-                onClick={nextCategory}
-                className="rounded-2xl bg-[var(--rc-charcoal)] px-6 py-3 text-sm font-semibold text-white shadow-rc-md transition hover:-translate-y-0.5 active:scale-[0.98]"
-              >
-                {tree.findIndex((c) => c.id === activeCat) < tree.length - 1
-                  ? `Next: ${tree[tree.findIndex((c) => c.id === activeCat) + 1].label} →`
-                  : "Review my selections →"}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
 
-      {/* ── Sticky bar ── */}
-      <div
-        data-open={cartLines.length > 0 || dirty}
-        aria-hidden={cartLines.length === 0 && !dirty}
-        className="rc-sticky-bar fixed bottom-0 left-0 right-0 z-30 border-t border-[var(--rc-border)] bg-white/95 shadow-[0_-8px_30px_rgba(28,25,23,0.08)] backdrop-blur"
-      >
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-4 text-sm text-stone-600">
-            <span key={bump} className="rc-bump inline-flex h-9 min-w-[2.25rem] items-center justify-center rounded-full bg-[var(--rc-charcoal)] px-2.5 text-sm font-bold text-[var(--rc-gold)]">
-              {cartLines.length}
-            </span>
-            <span>
-              selected
-              {upgradeTotal > 0 && (
-                <span className="ml-3">
-                  {isSofPhase(phase) ? <span className="font-semibold text-sky-700">Included in tender</span> : <>Upgrades <span className="font-semibold text-stone-900">{formatMoney(upgradeTotal)}</span></>}
-                </span>
-              )}
-            </span>
-            {dirty && !readOnly && <span className="hidden text-xs font-medium text-amber-600 sm:inline">● Unsaved changes</span>}
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={saving || readOnly || !dirty}
-              onClick={() => save(false)}
-              className="rounded-xl border border-stone-300 px-4 py-2.5 text-sm font-semibold text-stone-800 transition hover:bg-stone-50 disabled:opacity-40"
-            >
-              {saving ? "Saving…" : "Save"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setReviewOpen(true)}
-              disabled={cartLines.length === 0}
-              className="rounded-xl bg-gradient-to-b from-[#d4b03a] to-[var(--rc-gold)] px-5 py-2.5 text-sm font-bold text-[var(--rc-charcoal)] shadow-rc-gold transition hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] disabled:opacity-40"
-            >
-              Review{!staffMode ? " & submit" : ""} →
-            </button>
-          </div>
-        </div>
-      </div>
+# ─────────────────────────────────────────────────────────────────────────────
+# Client portal API (mounted at /api/client/)
+# Used by apps.projects.urls — separate from staff ClientViewSet above.
+# ─────────────────────────────────────────────────────────────────────────────
+from django.utils import timezone
+from rest_framework.views import APIView
 
-      {/* ── Review drawer ── */}
-      {reviewOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Review selections">
-          <button
-            type="button"
-            aria-label="Close"
-            className="absolute inset-0 bg-[var(--rc-charcoal)]/50 backdrop-blur-sm"
-            onClick={() => setReviewOpen(false)}
-          />
-          <div className="rc-step-fwd relative flex h-full w-full max-w-md flex-col bg-[var(--rc-bg)] shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[var(--rc-border)] bg-white px-5 py-4">
-              <div>
-                <h3 className="font-display text-xl font-semibold">Your selections</h3>
-                <p className="text-xs text-stone-500">
-                  {cartLines.length} item{cartLines.length === 1 ? "" : "s"} · {chosenCats} of {tree.length} categories
-                </p>
-              </div>
-              <button type="button" onClick={() => setReviewOpen(false)} className="rounded-full p-2 text-stone-400 hover:bg-stone-100" aria-label="Close">
-                ✕
-              </button>
-            </div>
+from apps.projects.models import (
+    ReyproProject,
+    ApprovalStage,
+    SelectionCategory,
+    SelectionCategoryItem,
+    CatalogProduct,
+)
+from apps.projects.serializers import (
+    ReyproProjectListSerializer,
+    ClientReyproProjectDetailSerializer,
+    ApprovalStageSerializer,
+    CatalogProductSerializer,
+    SelectionCategorySerializer,
+    SelectionCategoryItemSerializer,
+)
 
-            <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
-              {tree.length > 1 && chosenCats < tree.length && !staffMode && (
-                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                  You haven’t chosen anything in:{" "}
-                  <strong>
-                    {tree
-                      .filter((c) => !(pickedByCat.get(c.id) || 0))
-                      .map((c) => c.label)
-                      .join(", ")}
-                  </strong>
-                  . You can still submit, or go back and add them.
-                </div>
-              )}
-              {groupLines(cartLines).map(([label, lines]) => (
-                <section key={label}>
-                  <h4 className="mb-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--rc-gold-hover)]">
-                    {label}
-                  </h4>
-                  <ul className="space-y-2">
-                    {lines.map((l) => (
-                      <li key={l.key} className="flex items-center gap-3 rounded-2xl border border-[var(--rc-border)] bg-white p-3 shadow-rc-sm">
-                        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-stone-100">
-                          <ProductImage key={mediaUrl(l.image_url)} src={mediaUrl(l.image_url)} name={l.name} />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-semibold text-stone-900">{l.name}</div>
-                          <div className="truncate text-xs text-stone-500">
-                            {l.colour && l.colour !== "Default" ? l.colour : "—"}
-                            {l.unit_price > 0 && ` · ${formatMoney(l.unit_price * l.quantity)}`}
-                          </div>
-                        </div>
-                        {staffMode ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={readOnly || l.quantity <= 1}
-                            onClick={() => setQty(l.key, l.quantity - 1)}
-                            className="h-7 w-7 rounded-full border border-stone-200 text-stone-600 transition hover:border-[var(--rc-gold)] disabled:opacity-30"
-                            aria-label="Decrease quantity"
-                          >
-                            −
-                          </button>
-                          <span className="w-6 text-center text-sm font-semibold tabular-nums">{l.quantity}</span>
-                          <button
-                            type="button"
-                            disabled={readOnly}
-                            onClick={() => setQty(l.key, l.quantity + 1)}
-                            className="h-7 w-7 rounded-full border border-stone-200 text-stone-600 transition hover:border-[var(--rc-gold)] disabled:opacity-30"
-                            aria-label="Increase quantity"
-                          >
-                            +
-                          </button>
-                        </div>
-                        ) : (
-                          <span className="text-xs text-stone-500">Qty {l.quantity}</span>
-                        )}
-                        {!readOnly && (
-                          <button
-                            type="button"
-                            onClick={() => removeLine(l.key)}
-                            className="text-stone-300 transition hover:text-rose-500"
-                            aria-label={`Remove ${l.name}`}
-                          >
-                            🗑
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ))}
-            </div>
 
-            <div className="border-t border-[var(--rc-border)] bg-white px-5 py-4">
-              <div className="mb-3 flex items-center justify-between text-sm">
-                <span className="text-stone-500">{isSofPhase(phase) ? "Contract" : "Upgrade total"}</span>
-                <span className="font-display text-xl font-semibold text-stone-900">
-                  {isSofPhase(phase) ? "Included" : formatMoney(upgradeTotal)}
-                </span>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  disabled={saving || readOnly}
-                  onClick={() => save(false)}
-                  className="flex-1 rounded-xl border border-stone-300 px-4 py-3 text-sm font-semibold text-stone-800 transition hover:bg-stone-50 disabled:opacity-40"
-                >
-                  {saving ? "Saving…" : "Save to cart (draft)"}
-                </button>
-                {!staffMode && (
-                  <button
-                    type="button"
-                    disabled={saving || readOnly || cartLines.length === 0}
-                    onClick={() => save(true)}
-                    className="flex-[1.4] rounded-xl bg-gradient-to-b from-[#d4b03a] to-[var(--rc-gold)] px-4 py-3 text-sm font-bold text-[var(--rc-charcoal)] shadow-rc-gold transition hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] disabled:opacity-40"
-                  >
-                    Submit cart for office review
-                  </button>
-                )}
-              </div>
-              {!staffMode && (
-                <p className="mt-2 text-center text-[11px] text-stone-400">
-                  {changeRequested
-                    ? "Re-submitting puts this step back under review. Staff must approve your changes again."
-                    : "Once submitted, our team reviews your choices. You can request changes later if needed — staff will re-approve."}
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+def _client_projects_qs(user):
+    """Projects owned by this client user."""
+    return ReyproProject.objects.filter(client=user, is_active=True).select_related(
+        "brand", "client", "site_supervisor", "selection_coordinator"
+    )
 
-/* ── helpers ──────────────────────────────── */
-function snapshot(cart: Record<string, PickerLine>) {
-  return Object.values(cart)
-    .map((l) => `${l.key}x${l.quantity}`)
-    .sort()
-    .join("|");
-}
 
-function groupLines(lines: PickerLine[]): [string, PickerLine[]][] {
-  const map = new Map<string, PickerLine[]>();
-  for (const l of lines) {
-    const label = [l.category_label || "Other", l.subcategory_label].filter(Boolean).join(" › ");
-    map.set(label, [...(map.get(label) || []), l]);
-  }
-  return Array.from(map.entries());
-}
+def _get_client_project(user, pk):
+    try:
+        return _client_projects_qs(user).get(pk=pk)
+    except ReyproProject.DoesNotExist:
+        return None
 
-function isLight(hex: string) {
-  const h = hex.replace("#", "");
-  if (h.length !== 6) return false;
-  const r = parseInt(h.slice(0, 2), 16);
-  const g = parseInt(h.slice(2, 4), 16);
-  const b = parseInt(h.slice(4, 6), 16);
-  return (r * 299 + g * 587 + b * 114) / 1000 > 170;
-}
 
-export default SelectionPicker;
+class ClientMyProjectsView(APIView):
+    """GET /api/client/projects/ — list projects for the authenticated client."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        qs = _client_projects_qs(request.user).prefetch_related("approval_stages").order_by("-updated_at")
+        data = ReyproProjectListSerializer(qs, many=True, context={"request": request}).data
+        return Response(data)
+
+
+class ClientProjectDetailView(APIView):
+    """GET /api/client/projects/<pk>/ — client-safe project detail.
+
+    Pass ?light=1 for a faster payload (stages only, no selection images /
+    documents / variations). Use the full response on progress/detail screens.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @with_pricing_memo
+    def get(self, request, pk):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        light = str(request.query_params.get("light") or "").lower() in ("1", "true", "yes")
+
+        qs = (
+            ReyproProject.objects.filter(pk=project.pk)
+            .select_related("brand", "client", "site_supervisor")
+        )
+        if light:
+            qs = qs.prefetch_related("approval_stages")
+        else:
+            qs = qs.prefetch_related(
+                "approval_stages",
+                "selection_items__selection_category",
+                "selection_items__subcategory",
+                "selection_items__catalog_product",
+                "selection_items__images",
+                "documents",
+                "stage_updates",
+                "variations",
+            )
+        project = qs.first()
+        data = ClientReyproProjectDetailSerializer(project, context={"request": request}).data
+        return Response(data)
+
+
+class ClientHomeBootstrapView(APIView):
+    """GET /api/client/bootstrap/
+
+    One round-trip for the client landing page: active project (light detail),
+    project list, and selection count. Cuts the post-login waterfall.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from django.core.cache import cache
+
+        cache_key = "client:bootstrap:v1:u%s" % request.user.pk
+        hit = cache.get(cache_key)
+        if hit is not None:
+            return Response(hit)
+
+        qs = _client_projects_qs(request.user).prefetch_related("approval_stages").order_by("-updated_at")
+        projects = list(qs[:20])
+        context = {"request": request}
+        project_list = ReyproProjectListSerializer(projects, many=True, context=context).data
+
+        primary = projects[0] if projects else None
+        detail = None
+        selection_count = 0
+        if primary is not None:
+            full = (
+                ReyproProject.objects.filter(pk=primary.pk)
+                .select_related("brand", "client", "site_supervisor")
+                .prefetch_related("approval_stages")
+                .first()
+            )
+            detail = ClientReyproProjectDetailSerializer(full, context=context).data
+            selection_count = full.selection_items.count() if full else 0
+
+        payload = {
+            "projects": project_list,
+            "project": detail,
+            "selection_count": selection_count,
+        }
+        cache.set(cache_key, payload, 20)
+        return Response(payload)
+
+
+class ClientStageDetailView(APIView):
+    """GET /api/client/projects/<pk>/stages/<stage_key>/"""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk, stage_key):
+        from django.db.models import Q
+        from apps.projects.serializers import StageUpdateSerializer, ProjectDocumentSerializer
+
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            stage = project.approval_stages.get(stage_key=stage_key)
+        except ApprovalStage.DoesNotExist:
+            return Response({"detail": "Stage not found."}, status=status.HTTP_404_NOT_FOUND)
+        updates = project.stage_updates.filter(
+            stage_key=stage_key, is_client_visible=True
+        ).order_by("-created_at")
+        from apps.projects.phase_utils import STAGE_TO_PHASE, phase_filter_values
+
+        # Documents pile up through the pipeline: this phase's own documents plus those carried
+        # forward from earlier APPROVED phases. A locked phase shows nothing yet.
+        from apps.projects.document_phases import documents_visible_in_stage, visibility_context
+
+        documents, phase_open = documents_visible_in_stage(project, stage_key, request.user)
+        doc_ctx = visibility_context(project, request.user)
+        from apps.projects.serializers import SelectionCategoryItemSerializer
+
+        selection_items = []
+        stage_phase = STAGE_TO_PHASE.get(stage_key)
+        if stage_phase:
+            sel_qs = (
+                project.selection_items.filter(phase__in=phase_filter_values(stage_phase))
+                .select_related("selection_category", "catalog_product")
+                .prefetch_related("images")
+            )
+            selection_items = SelectionCategoryItemSerializer(
+                sel_qs, many=True, context={"request": request}
+            ).data
+        return Response(
+            {
+                "stage": ApprovalStageSerializer(stage).data,
+                "status": stage.status,
+                "feedback": stage.feedback,
+                "selection_items": selection_items,
+                "updates": StageUpdateSerializer(updates, many=True, context={"request": request}).data,
+                "documents": ProjectDocumentSerializer(
+                    documents, many=True, context={"request": request, "doc_vis": doc_ctx}
+                ).data,
+                "documents_phase_open": phase_open,
+                "project_id": project.id,
+                "stage_key": stage_key,
+            }
+        )
+
+
+class ClientSubmitStageView(APIView):
+    """POST /api/client/projects/<pk>/stages/<stage_key>/submit/"""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk, stage_key):
+        from apps.projects.notify import notify_staff
+
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            stage = project.approval_stages.get(stage_key=stage_key)
+        except ApprovalStage.DoesNotExist:
+            return Response({"detail": "Stage not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if stage.is_locked:
+            return Response(
+                {"detail": "This stage is locked and cannot be submitted."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if stage.status in ("approved", "overridden"):
+            return Response(
+                {"detail": "This stage is already approved."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        note = (request.data.get("note") or request.data.get("feedback") or "").strip()
+        if note:
+            stage.feedback = note
+            stage.save(update_fields=["feedback", "updated_at"])
+
+        from apps.projects.phase_utils import STAGE_TO_PHASE
+        from apps.projects.selection_lifecycle import submit_phase
+        phase = STAGE_TO_PHASE.get(stage_key) or stage_key
+        try:
+            run = submit_phase(project, phase, actor=request.user)
+        except ValueError as e:
+            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        stage.refresh_from_db()
+        data = ApprovalStageSerializer(stage).data
+        data["selection_phase_status"] = run.status
+        data["skip_invoice"] = run.skip_invoice
+        data["has_upgrades"] = run.has_upgrades
+        return Response(data)
+
+
+class ClientRequestChangesView(APIView):
+    """
+    POST /api/client/projects/<pk>/stages/<stage_key>/request-changes/
+
+    - Phase approved / locked: the client NOTIFIES staff that they want it reopened.
+      Nothing unlocks automatically; an admin reopens/unlocks it.
+    - Phase still open: sends it back as "revision_requested" (message required).
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk, stage_key):
+        from apps.projects.models import StageMessage
+        from apps.projects.notify import notify_staff
+        from apps.supervisor.models import AuditLog
+
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            stage = project.approval_stages.get(stage_key=stage_key)
+        except ApprovalStage.DoesNotExist:
+            return Response({"detail": "Stage not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        message = (
+            request.data.get("message")
+            or request.data.get("feedback")
+            or request.data.get("note")
+            or ""
+        ).strip()
+
+        locked_or_approved = stage.is_locked or stage.status in ("approved", "overridden")
+        if locked_or_approved:
+            if stage.reopen_requested_at:
+                data = ApprovalStageSerializer(stage).data
+                data["reopen_requested"] = True
+                data["detail"] = "Your request is already with the team. We will notify you when it is reopened."
+                return Response(data)
+
+            stage.reopen_requested_at = timezone.now()
+            stage.reopen_request_note = message
+            stage.save(update_fields=["reopen_requested_at", "reopen_request_note", "updated_at"])
+
+            label = stage.get_stage_key_display()
+            client_name = request.user.get_full_name() or request.user.email
+            StageMessage.objects.create(
+                stage=stage,
+                author=request.user,
+                role="client",
+                body=message or "Client asked to reopen this phase.",
+                kind="request_changes",
+            )
+            notify_staff(
+                project,
+                f"Reopen requested: {label}",
+                body=f"{client_name} asked to reopen {label} on {project.title}."
+                + (f" Note: {message}" if message else ""),
+                kind="REOPEN_REQUESTED",
+                exclude=request.user,
+            )
+            AuditLog.objects.create(
+                actor=request.user,
+                project=project,
+                action="OTHER",
+                previous_state=stage.status,
+                new_state="reopen_requested",
+                metadata={"event": "reopen_request", "stage_key": stage.stage_key, "note": message},
+            )
+            data = ApprovalStageSerializer(stage).data
+            data["reopen_requested"] = True
+            data["detail"] = "Request sent. Our team will reopen this phase and notify you."
+            return Response(data)
+
+        if not message:
+            return Response(
+                {"detail": "A message is required when requesting changes."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        stage.status = "revision_requested"
+        stage.feedback = message
+        stage.save(update_fields=["status", "feedback", "updated_at"])
+        label = stage.get_stage_key_display()
+        notify_staff(
+            project,
+            f"Client requested changes: {label}",
+            body=message,
+            kind="REVISION_REQUESTED",
+            exclude=request.user,
+        )
+        return Response(ApprovalStageSerializer(stage).data)
+
+
+class ClientNotificationListView(APIView):
+    """
+    GET  /api/client/notifications/   -> { unread, results: [...] }
+    POST /api/client/notifications/   -> mark read (body: { ids: [..] } or empty = all)
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.projects.models import Notification
+
+        qs = Notification.objects.filter(user=request.user).order_by("-created_at")[:50]
+        unread = Notification.objects.filter(user=request.user, is_read=False).count()
+        data = [
+            {
+                "id": n.id,
+                "title": n.title,
+                "body": n.body,
+                "kind": n.kind,
+                "link": n.link,
+                "is_read": n.is_read,
+                "created_at": n.created_at.isoformat() if n.created_at else "",
+                "project_id": n.project_id,
+            }
+            for n in qs
+        ]
+        return Response({"unread": unread, "results": data})
+
+    def post(self, request):
+        from apps.projects.models import Notification
+
+        ids = request.data.get("ids") if isinstance(request.data, dict) else None
+        qs = Notification.objects.filter(user=request.user, is_read=False)
+        if ids:
+            qs = qs.filter(id__in=ids)
+        return Response({"marked": qs.update(is_read=True)})
+
+
+class SubcategoryLocked(Exception):
+    """Raised when a subcategory already has an approved selection."""
+
+
+class ProductNotAvailable(Exception):
+    """Raised when a product is not offered to the project."""
+
+
+class ContractRequired(ProductNotAvailable):
+    """No active contract — marketplace locked."""
+
+
+class UnavailableForPackage(ProductNotAvailable):
+    """Product/variant/colour is UNAVAILABLE for the contract package."""
+
+
+class PhaseClosed(ProductNotAvailable):
+    """Raised when the selection step is still locked (previous step not approved)."""
+
+
+def _closed_phase_reason(project, phase_raw):
+    """Return a message if ``phase_raw`` is currently locked for the client, else None.
+
+    Mirrors the client journey: Internal opens only after SOF is approved and
+    Windows only after Internal is approved (unless an admin unlocked it).
+    """
+    from apps.projects.phase_utils import normalize_phase
+    from apps.projects.workflow import phase_access_for_project
+
+    canon = normalize_phase(phase_raw)
+    if not canon:
+        return None
+    states = getattr(project, "_phase_access_cache", None)
+    if states is None:
+        states = {r["phase"]: r for r in phase_access_for_project(project)}
+        project._phase_access_cache = states
+    row = states.get(canon)
+    if row and row.get("state") == "locked":
+        return row.get("reason") or "This step is locked until the previous step is approved."
+    return None
+
+
+def _scope_from_request(request):
+    """Resolve the project (and its brand) a catalogue request is scoped to.
+
+    ``?project=<id>`` is validated against the caller's own projects. Returns
+    ``(project_or_None, brand_id_or_None, error_response_or_None)``.
+    """
+    project_id = request.query_params.get("project") or request.query_params.get("project_id")
+    if project_id and str(project_id).isdigit():
+        project = _get_client_project(request.user, int(project_id))
+        if not project:
+            return None, None, Response(
+                {"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        return project, project.brand_id, None
+    brand_id = request.query_params.get("brand") or request.query_params.get("brand_id")
+    return None, brand_id or None, None
+
+
+def _categories_for_project(qs, project):
+    """Categories this project may see.
+
+    A category is visible when it has no project restriction (empty M2M) or
+    explicitly lists this project. Subcategories also require a visible parent.
+
+    Note: do NOT use projects__isnull=True on M2M — it is unreliable. Count
+    related projects instead so global categories (including SOF) always show.
+    """
+    if project is None:
+        return qs
+    from django.db.models import Count
+
+    qs = qs.annotate(_project_count=Count("projects", distinct=True))
+    own = Q(_project_count=0) | Q(projects=project)
+    # Parent restricted to other projects only → hide children
+    parent_restricted_ids = list(
+        SelectionCategory.objects.annotate(_pc=Count("projects", distinct=True))
+        .filter(_pc__gt=0)
+        .exclude(projects=project)
+        .values_list("id", flat=True)
+    )
+    parent_ok = Q(parent__isnull=True) | ~Q(parent_id__in=parent_restricted_ids)
+    return qs.filter(own).filter(parent_ok).distinct()
+
+
+def _products_for_project(qs, project):
+    """Products this project may see / select: ONLY those explicitly assigned.
+
+    A product is available to a project when the project is in the product's
+    ``projects`` M2M. Assignment is authoritative: it is NOT additionally
+    gated on the product's category / subcategory being project-scoped (that
+    previously rejected assigned products whose folder was restricted to a
+    different project, producing "This product is not available for this
+    project").
+    """
+    if project is None:
+        return qs
+    return qs.filter(projects=project).distinct()
+
+
+def _categories_with_assigned_products(project):
+    """IDs of categories (folders) that hold >=1 active product assigned to
+    ``project`` -- directly, via subcategory, or as the parent of a
+    subcategory that does."""
+    ids = set()
+    rows = CatalogProduct.objects.filter(is_active=True, projects=project).values_list(
+        "selection_category_id", "subcategory_id"
+    )
+    sub_ids = set()
+    for cat_id, sub_id in rows:
+        if cat_id:
+            ids.add(cat_id)
+        if sub_id:
+            ids.add(sub_id)
+            sub_ids.add(sub_id)
+    if sub_ids:
+        ids.update(
+            SelectionCategory.objects.filter(pk__in=sub_ids, parent__isnull=False)
+            .values_list("parent_id", flat=True)
+        )
+    return ids
+
+
+EDITABLE_STATUSES = ("draft", "changes_required")
+
+
+def _release_reopened_approvals(project):
+    """Self-heal: a phase that staff reopened / sent back for revision must be
+    editable, so any line still flagged approved there is stale -> clear it.
+
+    A phase counts as reopened when its stage is explicitly unlocked by an admin
+    (lock_override == "unlocked", cleared again on re-approval) or is in
+    "revision_requested". Genuinely approved phases are never touched.
+    """
+    from apps.projects.phase_utils import STAGE_TO_PHASE, phase_filter_values
+
+    released = 0
+    for st in project.approval_stages.all():
+        phase = STAGE_TO_PHASE.get(st.stage_key)
+        if not phase:
+            continue
+        if st.status in ("approved", "overridden"):
+            continue
+        unlocked = (getattr(st, "lock_override", "") or "") == "unlocked"
+        sent_back = st.status == "revision_requested"
+        if not (sent_back or (unlocked and st.status != "submitted")):
+            continue
+        lines = project.selection_items.filter(phase__in=phase_filter_values(phase))
+        released += lines.filter(is_approved=True).update(
+            is_approved=False, approved_at=None, approved_by=None, selection_status="changes_required")
+        if sent_back:  # older data: rejected lines stuck as "submitted" never showed in the bag
+            released += lines.filter(selection_status__in=["submitted", "awaiting_signature"]).update(
+                selection_status="changes_required")
+    return released
+
+
+class ClientCatalogProductsView(APIView):
+    """GET /api/client/catalog-products/ — slim catalogue for client marketplace."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.projects.catalog_cache import cached_get
+
+        return cached_get(request, "client-products", lambda: self._build(request))
+
+    def _build(self, request):
+        from apps.projects.serializers import CatalogProductListSerializer
+
+        qs = CatalogProduct.objects.filter(is_active=True).select_related(
+            "brand", "selection_category", "subcategory"
+        )
+        project, brand_id, err = _scope_from_request(request)
+        if err:
+            return err
+        phase = request.query_params.get("phase")
+        category = request.query_params.get("category") or request.query_params.get(
+            "selection_category"
+        )
+        if brand_id:
+            qs = qs.filter(Q(brand_id=brand_id) | Q(brand__isnull=True))
+        if phase:
+            from apps.projects.phase_utils import phase_filter_values
+
+            vals = phase_filter_values(phase)
+            qs = qs.filter(
+                Q(phase__in=vals)
+                | Q(selection_category__phase__in=vals)
+                | Q(subcategory__phase__in=vals)
+            ).distinct()
+        if category:
+            if str(category).isdigit():
+                qs = qs.filter(selection_category_id=category)
+            else:
+                qs = qs.filter(selection_category__key=category)
+        subcategory = request.query_params.get("subcategory")
+        if subcategory and str(subcategory).isdigit():
+            qs = qs.filter(subcategory_id=subcategory)
+
+        qs = _products_for_project(qs, project)
+        # Only primary-ish gallery rows; keep prefetch tight
+        qs = (
+            qs.order_by("sort_order", "name")
+            .prefetch_related("gallery_images")
+        )
+        # Hard safety cap so a bad catalogue can't melt the worker
+        products = list(qs[:500])
+        data = CatalogProductListSerializer(
+            products, many=True, context={"request": request}
+        ).data
+
+        if project is not None:
+            from apps.projects.pricing_bulk import annotate_catalog_rows
+
+            colour = (request.query_params.get("colour") or "").strip() or None
+            data = list(data)
+            if not annotate_catalog_rows(
+                project,
+                products,
+                data,
+                colour=colour,
+                phase=request.query_params.get("phase"),
+            ):
+                resp = Response(
+                    {
+                        "results": [],
+                        "marketplace_locked": True,
+                        "message": "Available once your contract is signed.",
+                        "package": None,
+                    }
+                )
+                resp["Cache-Control"] = "private, max-age=30"
+                return resp
+
+        resp = Response(data)
+        # Browser can reuse for 60s; still authenticated so private
+        resp["Cache-Control"] = "private, max-age=60"
+        return resp
+
+
+class ClientCatalogCountsView(APIView):
+    """GET /api/client/catalog-counts/?project=<id> - numbers for the Marketplace hub cards.
+
+    Counts in the database instead of making the page download and price both catalogues.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from apps.projects.phase_utils import phase_filter_values
+
+        project, brand_id, err = _scope_from_request(request)
+        if err:
+            return err
+        if project is None:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        products = CatalogProduct.objects.filter(is_active=True)
+        if brand_id:
+            products = products.filter(Q(brand_id=brand_id) | Q(brand__isnull=True))
+        products = _products_for_project(products, project)
+
+        payload = {}
+        for phase in ("sof", "internal"):
+            values = phase_filter_values(phase)
+            payload[phase] = {
+                "products": products.filter(
+                    Q(phase__in=values)
+                    | Q(selection_category__phase__in=values)
+                    | Q(subcategory__phase__in=values)
+                ).distinct().count(),
+                "selected": project.selection_items.filter(phase__in=values).count(),
+            }
+        return Response(payload)
+
+
+class ClientMarketplaceBootstrapView(APIView):
+    """GET /api/client/marketplace-bootstrap/?phase=<phase>[&project=<id>]
+
+    Everything the marketplace needs in one request: project, categories,
+    products, existing selections and phase access. Applies the same scoping
+    rules as the individual catalogue / category / selection endpoints.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        project, _, err = _scope_from_request(request)
+        if err:
+            return err
+        if project is None:
+            project = _client_projects_qs(request.user).order_by("-updated_at").first()
+
+        payload = {
+            "project": None,
+            "categories": [],
+            "products": [],
+            "selections": [],
+            "phase_access": [],
+            "marketplace_locked": False,
+            "message": None,
+        }
+        if project is None:
+            payload["message"] = "No project found for your account"
+            return Response(payload)
+
+        from apps.projects.phase_utils import phase_filter_values
+        from apps.projects.pricing_bulk import annotate_catalog_rows
+        from apps.projects.serializers import CatalogProductListSerializer
+        from apps.projects.workflow import phase_access_for_project
+
+        context = {"request": request}
+        phase = request.query_params.get("phase")
+        brand_q = Q(brand_id=project.brand_id) | Q(brand__isnull=True)
+
+        payload["project"] = ReyproProjectListSerializer(project, context=context).data
+        payload["phase_access"] = phase_access_for_project(project)
+
+        categories = SelectionCategory.objects.filter(
+            brand_q, is_active=True, pk__in=_categories_with_assigned_products(project)
+        )
+        products_qs = CatalogProduct.objects.filter(brand_q, is_active=True).select_related(
+            "brand", "selection_category", "subcategory"
+        )
+        selections = project.selection_items.select_related(
+            "selection_category", "subcategory", "catalog_product"
+        ).prefetch_related("images", "catalog_product__gallery_images")
+
+        if phase:
+            values = phase_filter_values(phase)
+            categories = categories.filter(phase__in=values)
+            products_qs = products_qs.filter(
+                Q(phase__in=values)
+                | Q(selection_category__phase__in=values)
+                | Q(subcategory__phase__in=values)
+            )
+            selections = selections.filter(phase__in=values)
+
+        products = list(
+            _products_for_project(products_qs, project)
+            .order_by("sort_order", "name")
+            .prefetch_related("gallery_images")[:500]
+        )
+        rows = list(CatalogProductListSerializer(products, many=True, context=context).data)
+        if products and not annotate_catalog_rows(project, products, rows, phase=phase):
+            payload["marketplace_locked"] = True
+            payload["message"] = "Available once your contract is signed."
+            return Response(payload)
+
+        payload["categories"] = SelectionCategorySerializer(
+            categories.order_by("sort_order", "label"), many=True
+        ).data
+        payload["products"] = rows
+        payload["selections"] = SelectionCategoryItemSerializer(
+            selections, many=True, context=context
+        ).data
+        return Response(payload)
+
+
+class ClientSelectionCategoriesView(APIView):
+    """GET /api/client/selection-categories/"""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from django.db.models import Q
+
+        from apps.projects.phase_utils import phase_filter_values
+
+        qs = SelectionCategory.objects.filter(is_active=True)
+        project, brand_id, err = _scope_from_request(request)
+        if err:
+            return err
+        if brand_id:
+            qs = qs.filter(Q(brand_id=brand_id) | Q(brand__isnull=True))
+        phase = request.query_params.get("phase")
+        if phase:
+            qs = qs.filter(phase__in=phase_filter_values(phase))
+        if project is not None:
+            # Show only folders that contain a product assigned to this project.
+            qs = qs.filter(pk__in=_categories_with_assigned_products(project))
+        qs = qs.order_by("sort_order", "label")
+        data = SelectionCategorySerializer(qs, many=True).data
+        return Response(data)
+
+
+class ClientProjectSelectionsView(APIView):
+    """
+    GET  /api/client/projects/<pk>/selections/
+    POST /api/client/projects/<pk>/selections/  (single)
+    POST /api/client/projects/<pk>/selections/bulk/  (list)
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        qs = project.selection_items.select_related(
+            "selection_category", "subcategory", "catalog_product"
+        ).prefetch_related("images", "catalog_product__gallery_images")
+        phase = request.query_params.get("phase")
+        if phase:
+            from apps.projects.phase_utils import phase_filter_values
+
+            qs = qs.filter(phase__in=phase_filter_values(phase))
+        data = SelectionCategoryItemSerializer(qs, many=True, context={"request": request}).data
+        return Response(data)
+
+    @with_pricing_memo  # saving lines never changes contract/price data, so read each once
+    def post(self, request, pk):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        _release_reopened_approvals(project)
+
+        # Accepted shapes:
+        #   [ {...}, ... ]
+        #   { "items": [ ... ] }
+        #   { "lines": [ ... ], "phase": "sof", "replace": true }  ← SelectionPicker / Studio
+        #   { single selection fields }
+        payload = request.data
+        items_data = None
+        replace = False
+        bulk_phase = None
+        if isinstance(payload, list):
+            items_data = payload
+        elif isinstance(payload, dict):
+            if "items" in payload or "lines" in payload:
+                items_data = payload.get("items") or payload.get("lines") or []
+                replace = bool(payload.get("replace"))
+                bulk_phase = (payload.get("phase") or "").strip() or None
+            # else: single-item dict
+
+        if items_data is not None:
+            if not isinstance(items_data, list):
+                return Response(
+                    {"detail": "Provide 'lines' or 'items' as a list of selections."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if len(items_data) == 0:
+                return Response(
+                    {"detail": "Provide a non-empty 'lines' or 'items' array."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # Everything below runs in one transaction: if any line is rejected
+            # (locked / not assigned) the "replace" delete is rolled back too, so
+            # a failed save never wipes the client's existing selections.
+            created = []
+            errors = []
+            with transaction.atomic():
+                # Optional replace: drop unapproved lines for this phase before inserting
+                if replace:
+                    from apps.projects.phase_utils import phase_filter_values, normalize_phase
+                    qs = project.selection_items.filter(
+                        is_approved=False, selection_status__in=EDITABLE_STATUSES)
+                    phase = bulk_phase or (items_data[0].get("phase") if isinstance(items_data[0], dict) else None)
+                    if phase:
+                        qs = qs.filter(phase__in=phase_filter_values(phase))
+                    qs.delete()
+
+                for idx, item in enumerate(items_data):
+                    if not isinstance(item, dict):
+                        errors.append({"index": idx, "detail": "Each line must be an object."})
+                        continue
+                    # Inherit bulk phase when line omits it
+                    if bulk_phase and not item.get("phase"):
+                        item = {**item, "phase": bulk_phase}
+                    try:
+                        obj = self._create_item(project, item)
+                    except SubcategoryLocked as exc:
+                        transaction.set_rollback(True)
+                        return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+                    except UnavailableForPackage as exc:
+                        transaction.set_rollback(True)
+                        return Response({"detail": str(exc)}, status=422)
+                    except ProductNotAvailable as exc:
+                        transaction.set_rollback(True)
+                        code = 403 if isinstance(exc, (ContractRequired, PhaseClosed)) else 422
+                        return Response({"detail": str(exc)}, status=code)
+                    if obj:
+                        created.append(obj)
+                    else:
+                        errors.append({
+                            "index": idx,
+                            "detail": "Need a product name or valid catalog_product id.",
+                        })
+
+            if not created and errors:
+                return Response(
+                    {"detail": "Invalid selection payload.", "errors": errors},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            data = SelectionCategoryItemSerializer(
+                created, many=True, context={"request": request}
+            ).data
+            return Response(
+                {"created": len(created), "items": data, "errors": errors},
+                status=status.HTTP_201_CREATED,
+            )
+
+        if not isinstance(payload, dict):
+            return Response(
+                {"detail": "Invalid selection payload. Send a JSON object or { lines: [...] }."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            obj = self._create_item(project, payload)
+        except SubcategoryLocked as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except UnavailableForPackage as exc:
+            return Response({"detail": str(exc)}, status=422)
+        except ProductNotAvailable as exc:
+            code = 403 if isinstance(exc, (ContractRequired, PhaseClosed)) else 422
+            return Response({"detail": str(exc)}, status=code)
+        if not obj:
+            return Response(
+                {
+                    "detail": "Invalid selection payload. Provide name and/or catalog_product.",
+                    "received_keys": sorted([str(k) for k in payload.keys()]),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            SelectionCategoryItemSerializer(obj, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+    def delete(self, request, pk):
+        """
+        DELETE /api/client/projects/<pk>/selections/?catalog_product=<id>
+        or body: { "catalog_product": id } | { "selection_id": id }
+        Unselects an unapproved selection line. Approved lines cannot be removed by the client.
+        """
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        _release_reopened_approvals(project)
+
+        data = request.data if isinstance(request.data, dict) else {}
+        catalog_id = (
+            request.query_params.get("catalog_product")
+            or data.get("catalog_product")
+        )
+        selection_id = (
+            request.query_params.get("selection_id")
+            or data.get("selection_id")
+            or data.get("id")
+        )
+        sub_id = request.query_params.get("subcategory") or data.get("subcategory")
+        cat_id = request.query_params.get("selection_category") or data.get("selection_category")
+
+        qs = project.selection_items.all()
+        if selection_id:
+            qs = qs.filter(pk=selection_id)
+        elif catalog_id:
+            qs = qs.filter(catalog_product_id=catalog_id)
+        elif sub_id:
+            qs = qs.filter(subcategory_id=sub_id)
+        elif cat_id:
+            qs = qs.filter(selection_category_id=cat_id, subcategory__isnull=True)
+        else:
+            return Response(
+                {"detail": "Provide catalog_product, selection_id, subcategory, or selection_category."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        locked = qs.filter(is_approved=True)
+        if locked.exists() and not qs.filter(is_approved=False).exists():
+            return Response(
+                {"detail": "This selection has been approved and can no longer be changed."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        editable = qs.filter(is_approved=False, selection_status__in=EDITABLE_STATUSES)
+        removed = editable.count()
+        if not removed and qs.exists():
+            return Response(
+                {"detail": "This choice is with the office. Ask for changes to edit it."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        editable.delete()
+        return Response({"removed": removed, "detail": "Selection removed." if removed else "Nothing to remove."})
+
+    def patch(self, request, pk):
+        """
+        PATCH /api/client/projects/<pk>/selections/
+        Body: { "catalog_product": id, "quantity": n, "colour": "...", "variant": id }
+        Updates quantity/colour on an unapproved selection and re-resolves package price.
+        Client-sent unit_price / supplier / product_code are ignored.
+        """
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        _release_reopened_approvals(project)
+        data = request.data if isinstance(request.data, dict) else {}
+        catalog_id = data.get("catalog_product")
+        selection_id = data.get("selection_id") or data.get("id")
+        qs = project.selection_items.filter(is_approved=False)
+        if selection_id:
+            item = qs.filter(pk=selection_id).first()
+        elif catalog_id:
+            item = qs.filter(catalog_product_id=catalog_id).first()
+        else:
+            return Response({"detail": "Provide catalog_product or selection_id."}, status=400)
+        if not item:
+            return Response({"detail": "Selection not found or already approved."}, status=404)
+
+        closed = _closed_phase_reason(project, item.phase or (item.selection_category.phase if item.selection_category_id else None))
+        if closed:
+            return Response({"detail": f"This step is locked. {closed}"}, status=403)
+
+        if "colour" in data:
+            item.colour = data.get("colour") or ""
+        if "finish" in data:
+            item.finish = data.get("finish") or ""
+        if data.get("image_url"):
+            item.image_url = data.get("image_url")
+
+        # Re-resolve server-side price; never trust client unit_price
+        from apps.projects.pricing import (
+            active_contract, resolve_selection, apply_resolved_price,
+            phase_pricing_mode, project_package,
+        )
+        if active_contract(project) is None:
+            return Response({"detail": "Available once your contract is signed."}, status=403)
+
+        product = item.catalog_product
+        variant = None
+        colour = None
+        variant_id = data.get("variant") or data.get("catalog_variant") or data.get("variant_id")
+        if variant_id:
+            from apps.projects.models import CatalogProductVariant
+            variant = CatalogProductVariant.objects.filter(pk=variant_id).first()
+            if variant:
+                item.catalog_variant = variant
+        elif item.catalog_variant_id:
+            variant = item.catalog_variant
+
+        colour_id = data.get("colour_finish") or data.get("colour_finish_id")
+        if colour_id:
+            from apps.projects.models import ColourFinish
+            colour = ColourFinish.objects.filter(pk=colour_id).first()
+            if colour:
+                item.colour_finish = colour
+                item.colour = colour.name
+        elif item.colour_finish_id:
+            colour = item.colour_finish
+
+        if product and not getattr(item, "is_custom_item", False):
+            resolved = resolve_selection(
+                project, product=product, variant=variant, colour=colour,
+                qty=item.quantity or 1,
+            )
+            if resolved.get("state") == "unavailable":
+                return Response(
+                    {"detail": resolved.get("message") or "This item is not part of your inclusions."},
+                    status=422,
+                )
+            force_zero = phase_pricing_mode(project, item.phase) != "package_priced"
+            apply_resolved_price(
+                item, resolved,
+                package_code=project_package(project) or "",
+                force_zero=force_zero,
+            )
+        item.save()
+        return Response(
+            SelectionCategoryItemSerializer(item, context={"request": request}).data
+        )
+
+    def _create_item(self, project, data):
+        if not isinstance(data, dict):
+            return None
+        # Accept catalog_product or catalog_product_id
+        catalog_raw = data.get("catalog_product") or data.get("catalog_product_id")
+        name = (data.get("name") or data.get("product_name") or "").strip()
+        if not name and catalog_raw not in (None, ""):
+            try:
+                cp = CatalogProduct.objects.get(pk=int(catalog_raw))
+                name = cp.name
+            except (CatalogProduct.DoesNotExist, TypeError, ValueError):
+                pass
+        if not name:
+            return None
+        # Normalise id for rest of method
+        if catalog_raw not in (None, "") and not data.get("catalog_product"):
+            data = {**data, "catalog_product": catalog_raw}
+
+        category = data.get("category") or "other"
+        sel_cat_id = data.get("selection_category")
+        catalog_id = data.get("catalog_product")
+        # Sequential journey: refuse writes into a phase that is still locked.
+        phase_hint = data.get("phase")
+        if not phase_hint and catalog_id:
+            _cp = CatalogProduct.objects.filter(pk=catalog_id).only("phase").first()
+            phase_hint = _cp.phase if _cp else None
+        closed = _closed_phase_reason(project, phase_hint)
+        if closed:
+            raise PhaseClosed(f"This step is locked. {closed}")
+        if catalog_id:
+            allowed = _products_for_project(
+                CatalogProduct.objects.filter(pk=catalog_id, is_active=True), project
+            )
+            if not allowed.exists():
+                raise ProductNotAvailable(
+                    "This product is not available for this project."
+                )
+
+        # Contract-owned inclusion: fail closed without active contract / UNAVAILABLE
+        from apps.projects.pricing import (
+            active_contract, resolve_selection, apply_resolved_price,
+            phase_pricing_mode, project_package,
+        )
+        if active_contract(project) is None:
+            raise ContractRequired("Available once your contract is signed.")
+
+        resolved = None
+        cp_obj = None
+        variant_obj = None
+        colour_obj = None
+        is_custom = False
+
+        if catalog_id:
+            try:
+                cp_obj = CatalogProduct.objects.get(pk=catalog_id)
+            except CatalogProduct.DoesNotExist:
+                cp_obj = None
+            variant_id = data.get("variant") or data.get("catalog_variant") or data.get("variant_id")
+            if variant_id:
+                from apps.projects.models import CatalogProductVariant
+                variant_obj = CatalogProductVariant.objects.filter(pk=variant_id).first()
+            colour_id = data.get("colour_finish") or data.get("colour_finish_id")
+            if colour_id:
+                from apps.projects.models import ColourFinish
+                colour_obj = ColourFinish.objects.filter(pk=colour_id).first()
+            if colour_obj is None and cp_obj is not None and variant_obj is None:
+                # Colour Studio choice flows straight into the product: no re-picking.
+                from apps.projects.pricing import confirmed_colour_for_product
+                colour_obj = confirmed_colour_for_product(project, cp_obj)
+            resolved = resolve_selection(
+                project, product=cp_obj, variant=variant_obj, colour=colour_obj,
+            )
+            if resolved.get("state") == "unavailable":
+                raise UnavailableForPackage(
+                    resolved.get("message") or "This item is not part of your inclusions."
+                )
+        else:
+            # Free-text (non-catalogue) item — only when phase allows it
+            is_custom = True
+            phase_for_custom = data.get("phase") or phase_hint
+            # allow_custom_item is not yet a PhaseDefinition field in all installs;
+            # default: custom items allowed only on non-priced specification phases.
+            mode = phase_pricing_mode(project, phase_for_custom)
+            # Explicit opt-in via data flag from staff tools only; clients blocked on priced phases
+            if mode == "package_priced" and not data.get("_staff_allow_custom"):
+                raise ProductNotAvailable(
+                    "Free-text items are not allowed on package-priced phases."
+                )
+
+        # Catalogue metadata wins over any client-supplied supplier / sku / unit / name
+        supplier = ""
+        product_code = ""
+        unit = "ea"
+        image_url = data.get("image_url") or ""
+        if cp_obj is not None:
+            name = cp_obj.name or name
+            supplier = getattr(cp_obj, "supplier", "") or ""
+            product_code = getattr(cp_obj, "sku", "") or getattr(cp_obj, "product_code", "") or ""
+            unit = getattr(cp_obj, "unit", None) or "ea"
+            if not image_url:
+                image_url = getattr(cp_obj, "image_url", "") or ""
+        elif is_custom:
+            supplier = ""  # staff review fills later
+            product_code = ""
+            unit = data.get("unit") or "ea"
+
+        item = SelectionCategoryItem(
+            project=project,
+            name=name,
+            description=data.get("description") or "",
+            supplier=supplier,
+            product_code=product_code,
+            colour=(colour_obj.name if colour_obj else (data.get("colour") or "")),
+            finish=data.get("finish") or "",
+            image_url=image_url,
+            unit=unit,
+            line_notes=data.get("line_notes") or data.get("notes") or "",
+            category=category if category in dict(SelectionCategoryItem.CATEGORY) else "other",
+            sort_order=int(data.get("sort_order") or 0),
+            is_custom_item=is_custom,
+        )
+        if variant_obj is not None:
+            item.catalog_variant = variant_obj
+        if colour_obj is not None:
+            item.colour_finish = colour_obj
+
+        # Server-side price only — ignore any client-sent unit_price
+        phase_key = data.get("phase") or phase_hint or (getattr(cp_obj, "phase", None) if cp_obj else None)
+        force_zero = phase_pricing_mode(project, phase_key) != "package_priced"
+        if is_custom:
+            # Quote required — never auto-charged
+            item.unit_price = None
+            item.price_state = "quote_required"
+            item.price_source = "custom"
+        elif resolved is not None:
+            apply_resolved_price(
+                item, resolved,
+                package_code=project_package(project) or "",
+                force_zero=force_zero,
+            )
+        if sel_cat_id:
+            item.selection_category_id = sel_cat_id
+        elif data.get("phase"):
+            # Attach category so phase property resolves correctly
+            from apps.projects.phase_utils import phase_filter_values
+
+            qs = SelectionCategory.objects.filter(
+                is_active=True, phase__in=phase_filter_values(data.get("phase"))
+            )
+            sc = (
+                qs.filter(brand_id=project.brand_id).first()
+                or qs.filter(brand__isnull=True).first()
+                or qs.first()
+            )
+            if sc:
+                item.selection_category = sc
+        if catalog_id:
+            item.catalog_product_id = catalog_id
+            if not item.image_url:
+                try:
+                    cp = CatalogProduct.objects.get(pk=catalog_id)
+                    item.image_url = getattr(cp, "image_url", "") or ""
+                    if not item.supplier:
+                        item.supplier = getattr(cp, "supplier", "") or ""
+                    # legacy unit_price fallback removed — resolver is source of truth
+                    # Inherit phase from catalog product when not set
+                    if not item.selection_category_id and getattr(cp, "selection_category_id", None):
+                        item.selection_category_id = cp.selection_category_id
+                    elif not item.selection_category_id and getattr(cp, "phase", None):
+                        from apps.projects.phase_utils import phase_filter_values
+
+                        qs = SelectionCategory.objects.filter(
+                            is_active=True, phase__in=phase_filter_values(cp.phase)
+                        )
+                        sc = (
+                            qs.filter(brand_id=project.brand_id).first()
+                            or qs.filter(brand__isnull=True).first()
+                            or qs.first()
+                        )
+                        if sc:
+                            item.selection_category = sc
+                except CatalogProduct.DoesNotExist:
+                    pass
+        # ---- One product per category / subcategory --------------------
+        # Rule: only ONE product may be selected per subcategory when a
+        # subcategory is set. When there is no subcategory, only ONE product
+        # may be selected per top-level selection_category within the phase.
+        # Choosing a different product replaces any earlier unapproved choice.
+        # Approved rows are locked and cannot be replaced by the client.
+        sub_id = data.get("subcategory")
+        cp_obj = None
+        if catalog_id:
+            cp_obj = CatalogProduct.objects.filter(pk=catalog_id).first()
+            if not sub_id and cp_obj is not None:
+                sub_id = cp_obj.subcategory_id
+            if cp_obj is not None and not item.selection_category_id and cp_obj.selection_category_id:
+                item.selection_category_id = cp_obj.selection_category_id
+            # Prefer canonical phase from the catalogue product
+            if cp_obj is not None and getattr(cp_obj, "phase", None):
+                from apps.projects.phase_utils import normalize_phase
+                canon = normalize_phase(cp_obj.phase)
+                if canon:
+                    item.phase = canon
+
+        if sub_id:
+            item.subcategory_id = sub_id
+            existing = SelectionCategoryItem.objects.filter(
+                project=project, subcategory_id=sub_id
+            )
+        elif item.selection_category_id:
+            # One selection per top-level category (no subcategory)
+            existing = SelectionCategoryItem.objects.filter(
+                project=project,
+                selection_category_id=item.selection_category_id,
+                subcategory__isnull=True,
+            )
+            # Keep same phase if known
+            if item.phase:
+                from apps.projects.phase_utils import phase_filter_values
+                existing = existing.filter(phase__in=phase_filter_values(item.phase))
+        else:
+            # Fallback: same catalog product already selected for this project
+            existing = SelectionCategoryItem.objects.none()
+            if catalog_id:
+                existing = SelectionCategoryItem.objects.filter(
+                    project=project, catalog_product_id=catalog_id
+                )
+
+        existing = existing.exclude(selection_status="cancelled")
+        if existing.exists() or catalog_id:
+            if existing.filter(is_approved=True).exists():
+                raise SubcategoryLocked(
+                    "This category has already been approved, so the choice can no longer be changed."
+                )
+            same = None
+            if catalog_id:
+                same = existing.filter(catalog_product_id=catalog_id).first() or (
+                    SelectionCategoryItem.objects.filter(
+                        project=project, catalog_product_id=catalog_id, is_approved=False
+                    ).exclude(selection_status="cancelled").first())
+            if existing.exclude(selection_status__in=EDITABLE_STATUSES).exists() or (
+                    same and same.selection_status not in EDITABLE_STATUSES):
+                if same and (not item.colour or same.colour == item.colour):
+                    return same
+                raise SubcategoryLocked("This choice is with the office. Ask for changes to edit it.")
+            if same:
+                if item.colour and (item.colour != same.colour or item.colour_finish_id != same.colour_finish_id):
+                    same.colour = item.colour
+                    same.colour_finish = item.colour_finish
+                    same.catalog_variant = item.catalog_variant
+                    same.image_url = item.image_url or same.image_url
+                    if same.price_source != "manual":  # keep an office-set price
+                        for field in ("unit_price", "unit_price_ex_gst", "unit_gst", "price_state",
+                                      "price_source", "price_rule_id", "contract_version", "package_code"):
+                            setattr(same, field, getattr(item, field))
+                    same.save()
+                    self._touch(same)
+                return same
+            existing.delete()
+
+        item.selection_status = item.selection_status or "draft"
+        item.save()
+        self._touch(item)
+        return item
+
+    def _touch(self, item):
+        from apps.projects.selection_lifecycle import on_line_saved
+        try:
+            on_line_saved(item)
+        except Exception:
+            logging.getLogger(__name__).exception("phase flags not updated for line %s", item.pk)
+
+
+class ClientPhaseAccessView(APIView):
+    """GET /api/client/projects/<pk>/phase-access/"""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        from apps.projects.workflow import phase_access_for_project
+
+        return Response(phase_access_for_project(project))
+
+
+class ClientSelectionSummaryView(APIView):
+    """GET /api/client/projects/<pk>/selection-summary/"""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        from apps.projects.selection_summary import build_selection_summary
+
+        up_to = request.query_params.get("up_to")
+        status_f = request.query_params.get("status")
+        return Response(build_selection_summary(project, up_to_phase=up_to, status_filter=status_f))
+
+
+class ClientSelectionPDFView(APIView):
+    """
+    GET /api/client/projects/<pk>/selections-pdf/
+        ?phase=sof|internal|windows &mode=by_phase|consolidated
+    Client-facing download of their selection schedule.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        from django.http import HttpResponse
+        from apps.projects.selection_pdf import build_selection_pdf_bytes, generate_and_attach
+        from apps.projects.phase_utils import normalize_phase
+
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        from apps.projects.document_phases import pdf_mode_from_params
+
+        mode, mode_err = pdf_mode_from_params(request.query_params)
+        if mode_err:
+            return Response({"detail": mode_err}, status=status.HTTP_400_BAD_REQUEST)
+        attach = request.query_params.get("attach") in ("1", "true", "yes")
+
+        if attach:
+            pdf_bytes, document = generate_and_attach(
+                project,
+                mode=mode,
+                uploaded_by=request.user,
+                is_client_visible=True,
+            )
+            response = HttpResponse(pdf_bytes, content_type="application/pdf")
+            response["Content-Disposition"] = (
+                f'attachment; filename="my_selections_{project.id}.pdf"'
+            )
+            response["X-Document-Id"] = str(document.id)
+            return response
+
+        pdf_bytes = build_selection_pdf_bytes(project, mode=mode)
+        response = HttpResponse(pdf_bytes, content_type="application/pdf")
+        response["Content-Disposition"] = (
+            f'attachment; filename="my_selections_{project.id}.pdf"'
+        )
+        return response
+
+# ── Colour selection + variation pricing (PDF §4) ───────────────────────────
+
+class ClientProjectColoursView(APIView):
+    """
+    GET  /api/client/projects/<pk>/colours/
+         Optional ?group=<key> — finishes available for the client's package.
+    POST /api/client/projects/<pk>/colours/select/
+         Body: { "colour_finish_id": N } — confirm colour for its group.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @with_pricing_memo
+    def get(self, request, pk):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        from apps.projects.pricing import (
+            colour_options_for_project,
+            project_confirmed_colours,
+            project_package,
+            variation_breakdown,
+        )
+        group_key = (request.query_params.get("group") or "").strip()
+        group = None
+        if group_key:
+            from apps.projects.models import ColourGroup
+            group = ColourGroup.objects.filter(key=group_key, is_active=True).first()
+        colours = colour_options_for_project(
+            project, group=group, include_empty=request.query_params.get("all") == "1"
+        )
+        confirmed = project_confirmed_colours(project)
+        selected_id = None
+        if group and confirmed:
+            for c in confirmed:
+                if c["group_key"] == group.key:
+                    selected_id = c["finish_id"]
+                    break
+        elif confirmed:
+            selected_id = confirmed[0]["finish_id"]
+        return Response({
+            "package": project_package(project),
+            "colours": colours,
+            "confirmed": confirmed,
+            "selected_colour_id": selected_id,
+            "variation": variation_breakdown(project),
+        })
+
+    def post(self, request, pk):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        finish_id = request.data.get("colour_finish_id") or request.data.get("colour_id")
+        if not finish_id:
+            return Response(
+                {"detail": "colour_finish_id is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        from apps.projects.pricing import confirm_colour, variation_breakdown
+        from apps.projects.models import ColourFinish
+        try:
+            result = confirm_colour(project, int(finish_id), actor=request.user)
+        except ColourFinish.DoesNotExist:
+            return Response({"detail": "Colour not found."}, status=status.HTTP_404_NOT_FOUND)
+        except ValueError as e:
+            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            "selection": result,
+            "variation": variation_breakdown(project),
+        })
+
+
+class ClientVariationSummaryView(APIView):
+    """GET /api/client/projects/<pk>/variation-summary/ — colour + model totals."""
+
+    permission_classes = [IsAuthenticated]
+
+    @with_pricing_memo
+    def get(self, request, pk):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        from apps.projects.pricing import variation_breakdown
+        return Response(variation_breakdown(project))
+
+
+class ClientProjectPaymentsView(APIView):
+    """GET /api/client/projects/<pk>/payments/ — invoices + colour/model payment snapshot."""
+
+    permission_classes = [IsAuthenticated]
+
+    @with_pricing_memo
+    def get(self, request, pk):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        from apps.projects.pricing import project_payment_snapshot, variation_breakdown, project_package
+        snap = project_payment_snapshot(project, for_client=True)
+        var = variation_breakdown(project)
+        has_invoices = snap["status"] != "none"
+        return Response({
+            "package": project_package(project),
+            "approved_colour_upgrades": snap["colour_upgrades_total"] if has_invoices else var.get("colour_total") or 0,
+            "approved_model_upgrades": snap["model_upgrades_total"] if has_invoices else var.get("model_total") or 0,
+            "total_approved": snap["total_invoiced"] if has_invoices else var.get("total_incl_gst") or 0,
+            "paid": snap["total_paid"],
+            "outstanding": snap["outstanding"],
+            "payment_status": snap["status"],
+            "invoices": snap["invoices"],
+            "variation": var,
+        })
+
+
+class ClientProjectChecklistView(APIView):
+    """GET /api/client/projects/<pk>/checklist/ — single onboarding board."""
+
+    permission_classes = [IsAuthenticated]
+
+    @with_pricing_memo
+    def get(self, request, pk):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        from apps.projects.models import STAGE_ORDER, ProjectStage
+        from apps.projects.pricing import (
+            project_package, project_confirmed_colours,
+            project_payment_snapshot, variation_breakdown,
+        )
+        from apps.projects.workflow import phase_access_for_project
+
+        stages = list(project.approval_stages.all())
+        by_key = {s.stage_key: s for s in stages}
+        timeline = []
+        for key in STAGE_ORDER:
+            st = by_key.get(key)
+            timeline.append({
+                "key": key,
+                "label": dict(ProjectStage.choices).get(key, key),
+                "status": st.status if st else "pending",
+                "is_locked": bool(st.is_locked) if st else False,
+                "is_current": project.current_stage == key,
+            })
+
+        colours = project_confirmed_colours(project)
+        pay = project_payment_snapshot(project, for_client=True)
+        var = variation_breakdown(project)
+        phases = phase_access_for_project(project)
+
+        return Response({
+            "project_id": project.id,
+            "title": project.title,
+            "package": project_package(project),
+            "current_stage": project.current_stage,
+            "progress_percent": project.progress_percent,
+            "timeline": timeline,
+            "phases": phases,
+            "colours": colours,
+            "colour_status": "confirmed" if colours else "outstanding",
+            "payment": pay,
+            "variation": var,
+        })
+
+
+class ClientColourPreviewView(APIView):
+    """GET /api/client/projects/<pk>/colours/<finish_id>/preview/ — what this colour
+    means for each product (included / model upgrade / unavailable) on the client's package."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk, finish_id):
+        project = _get_client_project(request.user, pk)
+        if not project:
+            return Response({"detail": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
+        from apps.projects.models import ColourFinish
+        from apps.projects.pricing import active_contract, colour_preview
+        if active_contract(project) is None:
+            return Response({"detail": "Available once your contract is signed."}, status=403)
+        finish = ColourFinish.objects.select_related("group").filter(pk=finish_id, is_active=True).first()
+        if not finish:
+            return Response({"detail": "Colour not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(colour_preview(project, finish))
