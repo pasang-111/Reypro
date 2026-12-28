@@ -26,7 +26,7 @@ export function SelectionGroups({ lines, actions }: { lines: any[]; actions?: (l
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium">{l.name}</div>
                 <div className="text-xs text-stone-500">
-                  {[l.colour, l.finish, `×${Number(l.quantity)}`, l.state === "upgrade" ? `+${formatMoney(l.line_total)}` : "Included", l.status_text].filter(Boolean).join(" · ")}
+                  {[l.colour, l.finish, `×${Number(l.quantity)}`, l.state === "upgrade" ? `+${formatMoney(l.line_total)}` : l.state === "quote" ? "To be priced" : "Included", l.status_text].filter(Boolean).join(" · ")}
                 </div>
               </div>
               {actions?.(l)}
