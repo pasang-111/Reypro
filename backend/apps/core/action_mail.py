@@ -1,5 +1,5 @@
 """
-Email the client and the admins after every successful selection action.
+Email the client and the admins after a review, signature or change request.
 
 Anyone already emailed by the action itself (email_utils records them in
 ``sent_this_request``) is skipped, so each person gets one email per action.
@@ -19,15 +19,11 @@ logger = logging.getLogger(__name__)
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 # (path pattern, what happened). "id" is a project id unless the pattern names a stage.
+# Picking, removing and colour choices are deliberately NOT here: they are drafts.
+# Submitting sends its own single email (email_utils.notify_selections_submitted).
 ACTIONS = [
-    (r"^/api/client/projects/(?P<id>\d+)/cart/checkout/$", "Selections submitted"),
-    (r"^/api/client/projects/(?P<id>\d+)/cart/", "Cart updated"),
-    (r"^/api/client/projects/(?P<id>\d+)/selections/", "Selections updated"),
-    (r"^/api/client/projects/(?P<id>\d+)/colours/(select/)?$", "Colour selected"),
-    (r"^/api/client/projects/(?P<id>\d+)/stages/[^/]+/submit/$", "Selections submitted"),
     (r"^/api/client/projects/(?P<id>\d+)/stages/[^/]+/request-changes/$", "Changes requested"),
     (r"^/api/supervisor/stages/(?P<stage>\d+)/review/$", "Stage reviewed"),
-    (r"^/api/supervisor/projects/(?P<id>\d+)/selections/", "Selections updated by the office"),
     (r"^/api/office/projects/(?P<id>\d+)/selection-lifecycle/$", "Selection status updated"),
     (r"^/api/office/projects/(?P<id>\d+)/variation/(sign|countersign)/$", "Variation signed"),
 ]
