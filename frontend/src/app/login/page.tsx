@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { API_BASE, getApiBase, primeCached, storeCache } from "@/lib/api";
+import { API_BASE, primeCached, storeCache, swrFetch } from "@/lib/api";
 import { storeSession, type AuthRole } from "@/lib/auth-storage";
 import { setActiveProjectId } from "@/lib/stages";
 
@@ -11,80 +11,23 @@ const API = API_BASE;
 const STAFF_ROLES = ["OFFICE", "ADMIN", "SUPER_ADMIN"];
 
 /**
- * After login the landing page has an empty SWR cache, so it would wait on the network.
- * Warm the critical endpoints (bounded wait) so /client and /admin can paint immediately.
+ * Start loading the landing page's data without waiting for it. The page asks for the same
+ * URLs, so apiFetch hands it these in-flight requests instead of sending them again.
  */
-async function warmLandingCache(slot: AuthRole, access: string) {
-  const base = getApiBase();
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${access}`,
-    "Content-Type": "application/json",
-  };
-  if (/\.devtunnels\.ms|\.ngrok/i.test(base)) {
-    headers["X-Tunnel-Skip-AntiPhishing-Page"] = "true";
-  }
-
-  const get = async (path: string) => {
-    const res = await fetch(`${base}${path}`, { headers });
-    if (!res.ok) throw new Error(String(res.status));
-    return res.json();
-  };
-
-  const jobs: Promise<void>[] = [];
-
+function warmLandingCache(slot: AuthRole) {
   if (slot === "client") {
-    // ONE request fills list + detail caches the home page reads
-    jobs.push(
-      (async () => {
-        try {
-          const boot = await get("/api/client/bootstrap/");
-          const list = boot?.projects || [];
-          storeCache("/api/client/projects/", "client", list);
-          if (boot?.project?.id) {
-            setActiveProjectId(boot.project.id);
-            storeCache(`/api/client/projects/${boot.project.id}/`, "client", boot.project);
-            // light path alias so later ?light=1 screens can reuse
-            storeCache(`/api/client/projects/${boot.project.id}/?light=1`, "client", boot.project);
-          } else if (list[0]?.id) {
-            setActiveProjectId(list[0].id);
-          }
-        } catch {
-          // Fallback if bootstrap not deployed yet
-          const list = await get("/api/client/projects/");
-          storeCache("/api/client/projects/", "client", list);
-          const rows = Array.isArray(list) ? list : list?.results || [];
-          const first = rows[0];
-          if (first?.id) {
-            setActiveProjectId(first.id);
-            try {
-              const detail = await get(`/api/client/projects/${first.id}/?light=1`);
-              storeCache(`/api/client/projects/${first.id}/`, "client", detail);
-            } catch { /* home will retry */ }
-          }
-        }
-      })()
-    );
-  } else {
-    // Staff: KPIs (now cheap + cached server-side) + recent projects in parallel
-    jobs.push(
-      (async () => {
-        const kpis = await get("/api/supervisor/projects/kpis/");
-        storeCache("/api/supervisor/projects/kpis/", "staff", kpis);
-      })()
-    );
-    jobs.push(
-      (async () => {
-        const recent = await get("/api/supervisor/projects/?ordering=-updated_at&page_size=8");
-        storeCache("/api/supervisor/projects/?ordering=-updated_at&page_size=8", "staff", recent);
-      })()
-    );
+    swrFetch<any>("/api/client/bootstrap/", (boot) => {
+      const list = boot?.projects || [];
+      storeCache("/api/client/projects/", "client", list);
+      const id = boot?.project?.id ?? list[0]?.id;
+      if (id) setActiveProjectId(id);
+      if (boot?.project?.id) storeCache(`/api/client/projects/${boot.project.id}/`, "client", boot.project);
+    }, { role: "client" }).catch(() => {});
+    return;
   }
-
-  // Don't hold the spinner more than 1.5s — navigate with whatever warmed.
-  await Promise.race([
-    Promise.allSettled(jobs),
-    new Promise((r) => setTimeout(r, 1500)),
-  ]);
+  for (const path of ["/api/supervisor/projects/kpis/", "/api/supervisor/projects/?ordering=-updated_at&page_size=8"]) {
+    swrFetch(path, () => {}, { role: "staff" }).catch(() => {});
+  }
 }
 
 export default function LoginPage() {
@@ -133,14 +76,7 @@ export default function LoginPage() {
       // role and brands immediately instead of asking the server again.
       if (data.user) primeCached("/api/auth/me/", data.user, slot);
 
-      // Warm landing-page data so the first paint is not a skeleton wall.
-      if (data.access) {
-        try {
-          await warmLandingCache(slot, data.access);
-        } catch {
-          /* landing pages will fetch themselves */
-        }
-      }
+      warmLandingCache(slot); // do not wait: move on straight away
 
       const roleRaw = String(data.user?.role || data.user?.profile?.role || "").toUpperCase();
       const isClient = slot === "client";

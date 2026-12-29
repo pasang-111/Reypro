@@ -1,5 +1,7 @@
 "use client";
 
+import { ColourChangeOffice } from "@/components/admin/ColourChangeOffice";
+import { ColourException } from "@/components/admin/ColourException";
 import { useEffect, useRef, useState } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
 import { apiFetch, apiFetchAll, formatMoney } from "@/lib/api";
@@ -156,6 +158,8 @@ export default function PricingPage() {
       {desk && !desk.contract_ready && <p className="mb-4 text-sm text-rose-700">Activate the client’s contract before invoicing.</p>}
       {desk && !desk.gst_ready && <p className="mb-4 text-sm text-rose-700">Set the GST rate in Settings before invoicing.</p>}
 
+      {desk && <ColourChangeOffice projectId={projectId} />}
+
       {desk?.phases.map((p) => {
         const missing = p.lines.filter((l) => (drafts[l.id]?.unit_price ?? l.unit_price ?? "") === "").length;
         const lines = onlyUnpriced ? p.lines.filter((l) => l.unit_price == null) : p.lines;
@@ -198,6 +202,10 @@ export default function PricingPage() {
                           <button type="button" className="text-xs underline" disabled={busy} onClick={() => reset(l)}>Use contract price</button>
                         )}
                       </div>
+                      {!!(l as any).colour_options?.length && p.editable && !l.billed && (
+                        <ColourException<Desk> url={`${base}/pricing/${l.id}/colour-exception/`}
+                          options={(l as any).colour_options} reason={(l as any).exception_reason} onDone={setDesk} />
+                      )}
                     </LineCard>
                   );
                 })}

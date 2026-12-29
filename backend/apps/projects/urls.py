@@ -1,3 +1,4 @@
+from .colour_change import ClientColourChangeView
 from .invoice_views import ClientInvoicePdfView, ClientInvoicesView
 from .cart_views import (
     ClientCartView, ClientCartAddView, ClientCartItemView, ClientCartCheckoutView, ClientInclusionsView,
@@ -113,6 +114,7 @@ urlpatterns = [
         name="client-project-invoices",
     ),
     path("projects/<int:pk>/invoices/<int:invoice_id>/pdf/", ClientInvoicePdfView.as_view()),
+    path("projects/<int:pk>/colour-changes/", ClientColourChangeView.as_view()),
     path(
         "projects/<int:pk>/payments/",
         ClientProjectPaymentsView.as_view(),

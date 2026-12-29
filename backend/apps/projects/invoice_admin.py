@@ -67,6 +67,8 @@ def amount_due(project, phase: str, cards: list[dict], billed) -> float:
     """What signing this phase will invoice: unbilled lines plus unbilled colour charges."""
     done = set(ProjectInvoiceLine.objects.filter(invoice__project=project, line_type="colour")
                .exclude(invoice__status="void").values_list("description", flat=True))
+    from apps.projects.colour_change import settled_descriptions
+    done |= settled_descriptions(project)
     lines = sum((Decimal(str(c["unit_price"])) * Decimal(str(c["quantity"])) for c in cards
                  if c["unit_price"] is not None and c["id"] not in billed), Decimal("0"))
     colours = sum((Decimal(str(c["lump_sum"])) for c in variation_breakdown(project, phase).get("colour_lines", [])
@@ -89,11 +91,21 @@ def _payload(project, request=None):
     runs = {r.phase: r for r in SelectionPhaseRun.objects.filter(project=project)}
     items = list(phase_items(project))
     billed = billed_item_ids(project)
+    from apps.projects.colour_rules import exceptions_for, groups_by_category, is_excepted
+    groups, exceptions = groups_by_category(), exceptions_for(project)
+    finishes = {g.id: [{"id": c.id, "name": c.name} for c in g.finishes.filter(is_active=True)]
+                for g in set(groups.values())}
+    by_id = {i.id: i for i in items}
     phases = []
     for key in PHASES:
         run = runs.get(key)
         invoice = open_invoice_for_phase(project, key)
         lines = line_cards([i for i in items if _phase(i) == key], request, billed)
+        for card in lines:
+            item = by_id[card["id"]]
+            group = groups.get(item.selection_category_id)
+            card["colour_options"] = finishes.get(group.id, []) if group else []
+            card["exception_reason"] = exceptions[item.id][1] if is_excepted(item, exceptions) else ""
         bd = variation_breakdown(project, key)
         phases.append({
             "phase": key, "status": run.status if run else "draft", "lines": lines,
@@ -158,4 +170,49 @@ class PricingLineView(APIView):
         from apps.projects.invoicing import _audit
         _audit(request.user, "selection.price", line, before=before,
                after={"quantity": str(line.quantity), "unit_price": str(line.unit_price)})
+        return Response(_payload(project, request))
+
+
+class ColourExceptionView(APIView):
+    """POST {colour_finish_id, reason}: let one line use a different finish (requirements 4.2)."""
+
+    permission_classes = [permissions.IsAuthenticated, IsOffice]
+
+    def post(self, request, pk, line_id):
+        from apps.projects.colour_rules import EXCEPTION
+        from apps.projects.invoicing import billed_item_ids
+        from apps.projects.models import AuditLog, CatalogProductVariant, ColourFinish
+        from apps.projects.selection_lifecycle import get_or_create_run, refresh_upgrade_flags
+
+        project = get_object_or_404(ReyproProject, pk=pk)
+        line = get_object_or_404(SelectionCategoryItem, pk=line_id, project=project)
+        run = get_or_create_run(project, _phase(line))
+        if run.status not in EDITABLE or line.id in billed_item_ids(project):
+            return Response({"detail": "This phase is already signed or invoiced. Request changes first."}, status=409)
+        reason = str(request.data.get("reason") or "").strip()[:500]
+        if not reason:
+            return Response({"detail": "Give a reason for the colour exception."}, status=400)
+        raw = str(request.data.get("colour_finish_id") or "")
+        finish = ColourFinish.objects.filter(pk=raw, is_active=True).first() if raw.isdigit() else None
+        if finish is None or not line.catalog_product_id:
+            return Response({"detail": "Choose a colour."}, status=400)
+        variants = CatalogProductVariant.objects.filter(
+            product_id=line.catalog_product_id, is_active=True, colour_finish__isnull=False)
+        variant = variants.filter(colour_finish=finish).first()
+        if variants.exists() and variant is None:
+            return Response({"detail": f"This product is not made in {finish.name}."}, status=400)
+        resolved = resolve_selection(project, product=line.catalog_product, variant=variant, colour=finish)
+        if resolved["state"] == "unavailable":
+            return Response({"detail": resolved.get("message") or "Not part of this package."}, status=400)
+
+        before = {"colour": line.colour, "unit_price": str(line.unit_price)}
+        line.colour_finish, line.colour, line.catalog_variant = finish, finish.name, variant
+        line.price_source = ""
+        apply_resolved_price(line, resolved)
+        line.save()
+        AuditLog.objects.create(
+            actor=request.user, project=project, action=EXCEPTION, entity_type="SelectionCategoryItem",
+            entity_id=str(line.id), before=before, after={"finish_id": finish.id, "colour": finish.name},
+            reason=reason)
+        refresh_upgrade_flags(run)
         return Response(_payload(project, request))

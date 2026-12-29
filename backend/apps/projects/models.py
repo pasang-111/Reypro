@@ -2008,3 +2008,23 @@ class ClientContributionFile(models.Model):
 
     class Meta:
         ordering = ["id"]
+
+
+class ColourChange(models.Model):
+    """A signed variation that changes an approved colour (requirements 4.8)."""
+
+    project = models.ForeignKey(ReyproProject, on_delete=models.CASCADE, related_name="colour_changes")
+    group = models.ForeignKey(ColourGroup, on_delete=models.PROTECT, related_name="+")
+    old_finish = models.ForeignKey(ColourFinish, on_delete=models.PROTECT, related_name="+")
+    new_finish = models.ForeignKey(ColourFinish, on_delete=models.PROTECT, related_name="+")
+    status = models.CharField(max_length=12, default="pending", db_index=True)  # pending, applied, cancelled
+    reason = models.TextField()
+    amount = models.DecimalField(max_digits=12, decimal_places=2)  # negative means a credit
+    quote = models.JSONField()  # exactly what the client is asked to sign
+    invoice = models.ForeignKey(
+        "ProjectInvoice", null=True, blank=True, on_delete=models.SET_NULL, related_name="colour_changes")
+    signed_name = models.CharField(max_length=120, blank=True, default="")
+    signed_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)

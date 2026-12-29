@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -36,6 +37,17 @@ def _ensure_group(name: str = "General", brand=None) -> ColourGroup:
         },
     )
     return group
+
+
+def _group_for(product, brand=None) -> ColourGroup:
+    """The managed colour group covering the product's category, so new colours get its
+    matching rule and prices. Falls back to General."""
+    if product is not None and product.selection_category_id:
+        group = (ColourGroup.objects.filter(categories__id=product.selection_category_id, is_active=True)
+                 .filter(Q(brand=brand) | Q(brand__isnull=True)).order_by("id").first())
+        if group:
+            return group
+    return _ensure_group("General", brand=brand)
 
 
 def _ensure_finish(name: str, group: ColourGroup | None = None, brand=None) -> ColourFinish:
@@ -118,7 +130,7 @@ def sync_product_colours_and_matrix(
 
         if colour_names:
             # ---- finishes: one group lookup + one query for all existing finishes ----
-            group = _ensure_group("General", brand=brand)
+            group = _group_for(product, brand)
             slug_for = {n: (slugify(n)[:80] or f"finish-{n[:20]}") for n in colour_names}
             existing_finishes = {
                 f.slug: f for f in ColourFinish.objects.filter(group=group, slug__in=set(slug_for.values()))
@@ -244,7 +256,7 @@ def sync_product_colours_and_matrix(
                 elif label:
                     finish = finish_by_name.get(label.lower())
                     if finish is None:
-                        finish = _ensure_finish(label, brand=brand)
+                        finish = _ensure_finish(label, group=_group_for(product, brand), brand=brand)
                         finish_by_name[label.lower()] = finish
 
                 new_images.append(

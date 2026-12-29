@@ -357,8 +357,8 @@ export function ProductCatalogAdmin() {
           .map((r) => ({
             code: r.code,
             name: r.name,
-            // A new product starts as included everywhere; an existing one shows what is saved
-            state: productId ? r.state : "included",
+            // A new product is not offered until you choose; an existing one shows what is saved
+            state: productId ? r.state : "unavailable",
             price: r.price != null ? String(r.price) : "",
             varies: !!r.varies,
             dirty: !productId,
@@ -566,6 +566,11 @@ export function ProductCatalogAdmin() {
     const noPrice = changed.find((p) => p.state === "upgrade" && !(Number(p.price) > 0));
     if (noPrice) {
       setError(`Enter the upgrade price for ${noPrice.name}`);
+      return;
+    }
+
+    if (!editing && pkgs?.length && pkgs.every((p) => p.state === "unavailable")) {
+      setError("Choose Included or Upgrade for at least one package");
       return;
     }
 

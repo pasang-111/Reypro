@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { ActionFeedback } from "@/components/shared/ActionFeedback";
 import "./globals.css";
 import { BrandThemeProvider } from "@/context/BrandThemeProvider";
 import { AuthGate } from "@/components/AuthGate";
@@ -15,6 +16,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-screen antialiased">
         <BrandThemeProvider>
           <AuthGate>{children}</AuthGate>
+          <ActionFeedback />
         </BrandThemeProvider>
       </body>
     </html>

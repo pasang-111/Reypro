@@ -109,6 +109,8 @@ def submit_phase(project, phase: str, *, actor=None, send_email: bool = True) ->
     lines = _lines(project, run.phase).filter(selection_status__in=OPEN_LINE_STATUSES, is_approved=False)
     if not lines.exists():
         raise ValueError("There is nothing new to submit.")
+    from apps.projects.colour_rules import assert_consistent
+    assert_consistent(project, lines)
     lines.update(selection_status="submitted")
     run.status, run.invoice = "submitted", None
     run.client_signed_name, run.client_signed_at = "", None
@@ -175,6 +177,8 @@ def office_approve_for_signature(project, phase: str, *, notes: str = "", actor=
         raise ValueError("There is nothing to approve.")
     if _lines(project, run.phase).filter(unit_price__isnull=True).exists():
         raise ValueError("Price every line before approving.")
+    from apps.projects.colour_rules import assert_consistent
+    assert_consistent(project, _lines(project, run.phase).filter(is_approved=False))
     refresh_upgrade_flags(run)
     run.office_notes = notes or ""
     # Every phase is signed, including all-included ones: the signature raises the invoice

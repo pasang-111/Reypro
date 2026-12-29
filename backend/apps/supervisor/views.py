@@ -834,8 +834,15 @@ class StageReviewView(APIView):
                         {"detail": f"Set a price first (Admin → Pricing) for: {', '.join(unpriced)}"},
                         status=400)
 
+                from apps.projects.colour_rules import assert_consistent
                 from apps.projects.invoicing import open_invoice_for_phase
                 from apps.projects.selection_lifecycle import get_or_create_run, refresh_upgrade_flags
+                try:
+                    assert_consistent(project, project.selection_items.filter(
+                        phase__in=phase_filter_values(review_phase), is_approved=False,
+                    ).exclude(selection_status="cancelled"))
+                except ValueError as exc:
+                    return Response({"detail": str(exc)}, status=400)
                 run = refresh_upgrade_flags(get_or_create_run(project, review_phase))
                 unsigned = (run.has_upgrades and not run.client_signed_at
                             and not open_invoice_for_phase(project, review_phase))

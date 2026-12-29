@@ -1,5 +1,6 @@
 "use client";
 
+import { PageGuide } from "@/components/shared/PageGuide";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ReactNode, useEffect, useRef, useState } from "react";
@@ -318,6 +319,7 @@ export function ClientLuxuryShell({
             )}
           </div>
         )}
+        <PageGuide />
         {children}
       </main>
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { PageGuide } from "@/components/shared/PageGuide";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ReactNode, useEffect, useState } from "react";
@@ -217,7 +218,7 @@ export function AppShell({
           </div>
           {actions}
         </header>
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 lg:p-8"><PageGuide />{children}</main>
       </div>
     </div>
   );

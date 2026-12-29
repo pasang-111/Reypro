@@ -722,6 +722,11 @@ def variation_breakdown(project, phase: str | None = None) -> dict[str, Any]:
         })
         colour_total += lump
 
+    from apps.projects.colour_rules import exception_charges
+    for extra in exception_charges(project, phase):
+        colour_lines.append(extra)
+        colour_total += _money(extra["lump_sum"])
+
     model_lines = []
     model_total = ZERO
     for item in SelectionCategoryItem.objects.filter(project=project).select_related(
@@ -811,6 +816,8 @@ def _reprice_items_for_colour_impl(project, finish) -> list[dict]:
         return []
     pkg_code = project_package(project) or ""
     out = []
+    from apps.projects.colour_rules import exceptions_for, is_excepted
+    exceptions = exceptions_for(project)
     items = SelectionCategoryItem.objects.filter(
         project=project, selection_category_id__in=cat_ids, catalog_product__isnull=False,
         is_custom_item=False,
@@ -818,6 +825,8 @@ def _reprice_items_for_colour_impl(project, finish) -> list[dict]:
     for item in items:
         if getattr(item, "is_approved", False):
             continue  # approved lines are locked; changes go through variations
+        if is_excepted(item, exceptions):
+            continue  # the office allowed a different finish here
         variant = CatalogProductVariant.objects.filter(
             product_id=item.catalog_product_id, colour_finish=finish, is_active=True
         ).first()
@@ -1065,6 +1074,8 @@ def generate_invoice_from_variation(project, *, actor=None, stage_key: str = "",
     # A colour charge is one-off: never bill it on a second invoice
     billed = set(ProjectInvoiceLine.objects.filter(invoice__project=project, line_type="colour")
                  .exclude(invoice__status="void").values_list("description", flat=True))
+    from apps.projects.colour_change import settled_descriptions
+    billed |= settled_descriptions(project)
     keep = [c for c in breakdown["colour_lines"] if f"Colour: {c['colour']} ({c['group']})" not in billed]
     breakdown["colour_lines"] = keep
     breakdown["colour_total"] = sum(c["lump_sum"] for c in keep)

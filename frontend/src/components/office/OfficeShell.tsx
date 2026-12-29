@@ -1,5 +1,6 @@
 "use client";
 
+import { PageGuide } from "@/components/shared/PageGuide";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ReactNode, useEffect, useState } from "react";
@@ -245,7 +246,7 @@ export function OfficeShell({
           <NotificationBar apiPath="/api/supervisor/notifications/" />
           {actions && <div className="flex items-center gap-2">{actions}</div>}
         </header>
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 animate-fade-up">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 animate-fade-up"><PageGuide />{children}</main>
       </div>
     </div>
   );

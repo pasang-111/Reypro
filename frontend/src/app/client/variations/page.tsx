@@ -1,5 +1,6 @@
 "use client";
 
+import { ColourChangeClient } from "@/components/client/ColourChangeClient";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
@@ -85,6 +86,7 @@ export default function VariationsPage() {
       {phases && !shown.length && !error && (
         <p className="text-sm text-stone-500">Nothing to review yet. Priced upgrades appear here after you submit your selections.</p>
       )}
+      {projectId && <ColourChangeClient projectId={projectId} onSigned={load} />}
       {shown.map((p) => (
         <section key={p.phase} className="mb-6 rounded-2xl border border-stone-200 bg-white p-4 text-stone-900">
           <h2 className="font-semibold">{NAMES[p.phase] || p.phase}</h2>
