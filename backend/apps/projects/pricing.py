@@ -1068,8 +1068,26 @@ def generate_invoice_from_variation(project, *, actor=None, stage_key: str = "",
     keep = [c for c in breakdown["colour_lines"] if f"Colour: {c['colour']} ({c['group']})" not in billed]
     breakdown["colour_lines"] = keep
     breakdown["colour_total"] = sum(c["lump_sum"] for c in keep)
-    # Bill only approved, chargeable lines: never drafts, never $0 "upgrades"
-    breakdown["model_lines"] = [m for m in breakdown["model_lines"] if m["is_approved"] and m["total"] > 0]
+    # Every approved line is listed (never drafts); included ones show at $0
+    from apps.projects.invoicing import billed_item_ids
+    billed_items = billed_item_ids(project)
+    charges = {m["id"]: m for m in breakdown["model_lines"]
+               if m["is_approved"] and m["total"] > 0 and m["id"] not in billed_items}
+    if stage_key:
+        from apps.projects.invoicing import _phase_lines
+        lines = []
+        for item in _phase_lines(project, stage_key).filter(is_approved=True).exclude(
+                pk__in=billed_items).order_by("sort_order", "id"):
+            charge = charges.get(item.id)
+            label = ", ".join(x for x in (item.name, item.colour or item.finish) if x)
+            lines.append({
+                "id": item.id, "name": f"{label[:240]} ({'Upgrade' if charge else 'Included'})",
+                "location": item.location or "", "quantity": float(item.quantity or 1),
+                "unit": charge["unit"] if charge else 0, "total": charge["total"] if charge else 0,
+            })
+        breakdown["model_lines"] = lines
+    else:
+        breakdown["model_lines"] = list(charges.values())
     breakdown["model_total"] = float(sum(_money(m["total"]) for m in breakdown["model_lines"]))
     breakdown["total_incl_gst"] = breakdown["colour_total"] + breakdown["model_total"]
     return create_invoice_from_breakdown(project, breakdown, actor=actor, stage_key=stage_key, issue=issue)

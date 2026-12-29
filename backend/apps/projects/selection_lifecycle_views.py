@@ -46,7 +46,14 @@ class SelectionLifecycleView(APIView):
         phase = (request.query_params.get("phase") or "internal").lower()
         run = get_or_create_run(project, phase)
         refresh_upgrade_flags(run)
+        from apps.projects.invoice_admin import line_cards, phase_items
+        from apps.projects.invoice_admin import amount_due
+        from apps.projects.invoicing import billed_item_ids
+        billed = billed_item_ids(project)
+        cards = line_cards(phase_items(project, run.phase), request, billed)
         return Response({
+            "lines": cards,
+            "due": amount_due(project, run.phase, cards, billed),
             "phase": run.phase,
             "status": run.status,
             "has_upgrades": run.has_upgrades,

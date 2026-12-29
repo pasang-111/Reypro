@@ -209,31 +209,24 @@ def sync_product_colours_and_matrix(
                     target_id__in=variant_ids + [product.id],
                 )
             }
-            new_rows, changed_rows = [], []
+            # Never overwrite a cell the office has set; a new colour follows the product's own cell
+            own = {k[0]: r for k, r in existing_rows.items() if k[1] == "product"}
+            new_rows = []
             for key in wanted:
-                row = existing_rows.get(key)
-                if row is None:
+                if key not in existing_rows:
+                    base = own.get(key[0])
                     new_rows.append(
                         PackageAvailability(
                             package_id=key[0],
                             target_type=key[1],
                             target_id=key[2],
-                            state=default_state,
-                            upgrade_price_inc_gst=default_price_for_row,
+                            state=base.state if base else default_state,
+                            upgrade_price_inc_gst=base.upgrade_price_inc_gst if base else default_price_for_row,
                         )
                     )
-                elif row.state != default_state or row.upgrade_price_inc_gst != default_price_for_row:
-                    row.state = default_state
-                    row.upgrade_price_inc_gst = default_price_for_row
-                    row.updated_at = now
-                    changed_rows.append(row)
             if new_rows:
                 PackageAvailability.objects.bulk_create(new_rows, batch_size=500)
                 matrix_rows = len(new_rows)
-            if changed_rows:
-                PackageAvailability.objects.bulk_update(
-                    changed_rows, ["state", "upgrade_price_inc_gst", "updated_at"], batch_size=500
-                )
 
         # Gallery rebuild with colour tags
         if gallery_payload is not None:

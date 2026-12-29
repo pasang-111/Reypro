@@ -1333,6 +1333,8 @@ class ProjectInvoiceLine(models.Model):
     invoice = models.ForeignKey(
         ProjectInvoice, on_delete=models.CASCADE, related_name="lines"
     )
+    # The selection line billed here, so a later invoice never charges it twice
+    item_id = models.PositiveIntegerField(null=True, blank=True)
     line_type = models.CharField(max_length=20, choices=LINE_TYPE, default="model")
     description = models.CharField(max_length=255)
     location = models.CharField(max_length=120, blank=True, default="")

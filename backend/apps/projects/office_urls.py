@@ -9,7 +9,7 @@ from .office_views import (
 )
 from .catalogue_views import (
     PriceMatrixView, MatrixImportView, PreviewAsPackageView, CostingPanelView,
-    QuickProductView, CopyPackageView,
+    QuickProductView, CopyPackageView, ProductPackagesView,
 )
 from .selection_lifecycle_views import SelectionLifecycleView
 from .invoice_admin import PricingDeskView, PricingLineView
@@ -55,6 +55,7 @@ urlpatterns = [
     path("matrix/import/", MatrixImportView.as_view()),
     path("matrix/copy-package/", CopyPackageView.as_view()),
     path("catalogue/quick-product/", QuickProductView.as_view()),
+    path("catalogue/products/<int:pk>/packages/", ProductPackagesView.as_view()),
     path("preview-as-package/", PreviewAsPackageView.as_view()),
     path("costing/variants/<int:variant_id>/", CostingPanelView.as_view()),
     path("projects/<int:pk>/variation/", ProjectVariationView.as_view()),

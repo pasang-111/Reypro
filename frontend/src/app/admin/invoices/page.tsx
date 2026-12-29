@@ -16,7 +16,7 @@ type Invoice = {
   notes: string; lines?: Line[]; payments?: Payment[];
 };
 type Totals = { invoiced: number; received: number; outstanding: number; overdue: number; overdue_count: number; received_this_month: number; drafts: number };
-type Billable = { project_id: number; project_name: string; phase: string; client_name: string; signed_by: string; signed_at: string | null; upgrade_total: number; docs_approved: boolean };
+type Billable = { project_id: number; project_name: string; phase: string; client_name: string; signed_by: string; signed_at: string | null; upgrade_total: number };
 
 const TONE: Record<string, "neutral" | "green" | "orange" | "amber" | "rose" | "slate"> = {
   draft: "slate", pending: "amber", partially_paid: "orange", paid: "green", void: "neutral",
@@ -167,17 +167,15 @@ export default function InvoicesPage() {
 
       {!!billable.length && (
         <div className="mb-5 rounded-2xl border border-amber-300 bg-amber-50 p-4">
-          <h2 className="font-semibold text-amber-900">Signed upgrades not yet invoiced</h2>
-          <p className="mb-3 text-xs text-amber-800">Invoices are issued automatically when Approved Docs is approved. If Approved Docs is done and a row is still here (for example GST wasn’t set), generate it manually.</p>
+          <h2 className="font-semibold text-amber-900">Signed selections not yet invoiced</h2>
+          <p className="mb-3 text-xs text-amber-800">Invoices are issued automatically when the client signs. If a row is still here (for example GST wasn’t set), generate it manually.</p>
           <ul className="divide-y divide-amber-200">
             {billable.map((b) => (
               <li key={`${b.project_id}-${b.phase}`} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
                 <span><strong>{b.project_name}</strong> · {b.client_name} · {b.phase} · signed by {b.signed_by || "—"} {b.signed_at ? `on ${fmtDate(b.signed_at.slice(0, 10))}` : ""}</span>
                 <span className="flex items-center gap-3">
                   <span className="font-semibold">{formatMoney(b.upgrade_total)}</span>
-                  {b.docs_approved
-                    ? <Button size="sm" loading={busy} onClick={() => generate(b)}>Generate &amp; issue</Button>
-                    : <Badge tone="slate">Waiting for Approved Docs</Badge>}
+                  <Button size="sm" loading={busy} onClick={() => generate(b)}>Generate &amp; issue</Button>
                 </span>
               </li>
             ))}
@@ -212,7 +210,7 @@ export default function InvoicesPage() {
               <tr><td colSpan={8} className="px-4 py-10 text-center text-stone-500">Loading…</td></tr>
             ) : !rows.length ? (
               <tr><td colSpan={8} className="px-4 py-10 text-center text-stone-500">
-                No invoices here. Invoices are created once the client has signed and Approved Docs is approved.
+                No invoices here. Invoices are created as soon as the client signs.
               </td></tr>
             ) : rows.map((inv) => (
               <tr key={inv.id} className="cursor-pointer hover:bg-stone-50" onClick={() => openInvoice(inv.id)}>

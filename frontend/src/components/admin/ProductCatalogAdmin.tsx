@@ -47,6 +47,9 @@ const PHASE_ICONS: Record<string, string> = {
 
 type Toast = { msg: string; tone: "ok" | "err" } | null;
 
+/** One inclusion package's setting for the product in the dialog. */
+type Pkg = { code: string; name: string; state: string; price: string; varies: boolean; dirty: boolean };
+
 /** Collect every possible image URL the API may have returned for a product. */
 function productImagesList(p: CatalogProduct): string[] {
   const raws: string[] = [];
@@ -314,11 +317,8 @@ const emptyForm = {
   poa: false,
   unit: "ea",
   is_active: true,
-  is_upgrade: false,
   project_ids: [] as number[],
 };
-
-import { QuickProduct } from "./OfficeQuickTools";
 
 export function ProductCatalogAdmin() {
   const [items, setItems] = useState<CatalogProduct[]>([]);
@@ -339,6 +339,41 @@ export function ProductCatalogAdmin() {
   const [toast, setToast] = useState<Toast>(null);
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [filterCat, setFilterCat] = useState<number | "">("");
+  const [pkgs, setPkgs] = useState<Pkg[] | null>(null);
+  const pkgRequest = useRef(0); // ignore a slow reply for a product you have already closed
+
+  async function loadPackages(productId?: number) {
+    const request = ++pkgRequest.current;
+    setPkgs(null);
+    try {
+      const data = await apiFetch<any>(
+        productId ? `/api/office/catalogue/products/${productId}/packages/` : "/api/office/packages/"
+      );
+      const rows: any[] = data.packages || data.results || data;
+      if (request !== pkgRequest.current) return;
+      setPkgs(
+        rows
+          .filter((r) => r.is_active !== false)
+          .map((r) => ({
+            code: r.code,
+            name: r.name,
+            // A new product starts as included everywhere; an existing one shows what is saved
+            state: productId ? r.state : "included",
+            price: r.price != null ? String(r.price) : "",
+            varies: !!r.varies,
+            dirty: !productId,
+          }))
+      );
+    } catch (e) {
+      if (request !== pkgRequest.current) return;
+      setPkgs([]);
+      setError(`Package prices could not be loaded: ${errorText(e)}`);
+    }
+  }
+
+  function setPkg(code: string, change: Partial<Pkg>) {
+    setPkgs((all) => (all || []).map((p) => (p.code === code ? { ...p, ...change, dirty: true } : p)));
+  }
 
   useEffect(() => {
     // Colour finishes change rarely — cache 5 minutes across admin pages
@@ -481,6 +516,7 @@ export function ProductCatalogAdmin() {
     setImageTags({});
     setError(null);
     setOpen(true);
+    void loadPackages();
   }
 
   function openEdit(p: CatalogProduct) {
@@ -499,7 +535,6 @@ export function ProductCatalogAdmin() {
       poa: isPoa(p),
       unit: p.unit || "ea",
       is_active: p.is_active !== false,
-      is_upgrade: !!(p as any).is_upgrade,
       project_ids: (p as any).project_ids || [],
     });
     setColours(parseColours((p as any).colour_options));
@@ -514,6 +549,7 @@ export function ProductCatalogAdmin() {
     setImageTags(tags);
     setError(null);
     setOpen(true);
+    void loadPackages(p.id);
   }
 
   async function save() {
@@ -523,6 +559,13 @@ export function ProductCatalogAdmin() {
     }
     if (!form.phase) {
       setError("Phase is required");
+      return;
+    }
+
+    const changed = (pkgs || []).filter((p) => p.dirty);
+    const noPrice = changed.find((p) => p.state === "upgrade" && !(Number(p.price) > 0));
+    if (noPrice) {
+      setError(`Enter the upgrade price for ${noPrice.name}`);
       return;
     }
 
@@ -555,7 +598,7 @@ export function ProductCatalogAdmin() {
         unit_price: form.poa ? 0 : Number(form.unit_price) || 0,
         unit: form.unit,
         is_active: form.is_active,
-        is_upgrade: form.is_upgrade,
+        is_upgrade: pkgs?.length ? pkgs.some((p) => p.state === "upgrade") : !!(editing as any)?.is_upgrade,
         project_ids: form.project_ids,
         colour_options: colourNames,
         image_url: imageUrls[0] || "",
@@ -580,14 +623,27 @@ export function ProductCatalogAdmin() {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
-        notify("Product updated");
       } else {
         saved = await apiFetch<CatalogProduct>("/api/supervisor/catalog-products/", {
           method: "POST",
           body: JSON.stringify(payload),
         });
-        notify("Product created");
       }
+      if (changed.length && saved?.id != null) {
+        const packages = Object.fromEntries(changed.map((p) => [p.code, { state: p.state, price: p.price }]));
+        try {
+          await apiFetch(`/api/office/catalogue/products/${saved.id}/packages/`, {
+            method: "PUT",
+            body: JSON.stringify({ packages }),
+          });
+        } catch (e) {
+          setEditing(saved); // the product exists now, so a retry must not create it twice
+          setError(`Product saved, but package prices were not: ${errorText(e)}`);
+          void load(true);
+          return;
+        }
+      }
+      notify(editing ? "Product updated" : "Product created");
       // The API returns the saved product: show it immediately, close the dialog, and let the
       // full list reconcile quietly in the background (no waiting, no skeletons).
       if (saved && typeof saved === "object" && (saved as CatalogProduct).id != null) {
@@ -640,7 +696,6 @@ export function ProductCatalogAdmin() {
 
   return (
     <div className="space-y-6">
-      <QuickProduct onDone={load} />
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -895,14 +950,20 @@ export function ProductCatalogAdmin() {
         open={open}
         onClose={() => setOpen(false)}
         title={editing ? "Edit product" : "New product"}
+        wide
+        footer={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {error && <p role="alert" className="mr-auto text-sm text-rose-700">{error}</p>}
+            <Button variant="ghost" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={save} disabled={saving || pkgs === null}>
+              {saving ? "Saving…" : editing ? "Update product" : "Create product"}
+            </Button>
+          </div>
+        }
       >
-        <div className="grid max-h-[70vh] gap-4 overflow-y-auto sm:grid-cols-2">
-          {error && (
-            <div className="sm:col-span-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
-              {error}
-            </div>
-          )}
-
+        <div className="grid gap-4 sm:grid-cols-2">
           <SectionTitle>Basics</SectionTitle>
 
           <Field label="Name *" className="sm:col-span-2">
@@ -1048,6 +1109,60 @@ export function ProductCatalogAdmin() {
           </Field>
 
           <Field
+            label="Package inclusion & price"
+            className="sm:col-span-2"
+            hint="Applies to every colour of this product. Projects on a package that includes or upgrades it get access automatically."
+          >
+            {pkgs === null ? (
+              <p className="text-sm text-stone-500">Loading packages…</p>
+            ) : !pkgs.length ? (
+              <p className="text-sm text-stone-500">No inclusion packages to set.</p>
+            ) : (
+              <ul className="divide-y divide-stone-100 rounded-xl border border-stone-200">
+                {pkgs.map((p) => (
+                  <li key={p.code} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                    <span className="mr-auto text-sm font-medium text-stone-800">
+                      {p.name}
+                      {p.varies && !p.dirty && (
+                        <span className="block text-xs font-normal text-amber-700">
+                          Colours differ (Price Matrix). Changing this sets them all.
+                        </span>
+                      )}
+                    </span>
+                    <select
+                      aria-label={`${p.name} inclusion`}
+                      value={p.state}
+                      onChange={(e) =>
+                        setPkg(p.code, {
+                          state: e.target.value,
+                          price: e.target.value === "upgrade" ? p.price || form.unit_price : p.price,
+                        })
+                      }
+                      className="rounded-lg border border-stone-200 bg-white px-2 py-1.5 text-sm text-stone-900"
+                    >
+                      <option value="included">Included</option>
+                      <option value="upgrade">Upgrade</option>
+                      <option value="unavailable">Not available</option>
+                    </select>
+                    {p.state === "upgrade" && (
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        aria-label={`${p.name} upgrade price including GST`}
+                        placeholder="Price inc GST"
+                        value={p.price}
+                        onChange={(e) => setPkg(p.code, { price: e.target.value })}
+                        className="w-32 rounded-lg border border-stone-200 bg-white px-2 py-1.5 text-sm text-stone-900"
+                      />
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Field>
+
+          <Field
             label="Colour options"
             className="sm:col-span-2"
             hint="Pick a catalogue colour/finish or type a name and press Enter. These drive client colour cards and the price matrix variants."
@@ -1104,11 +1219,6 @@ export function ProductCatalogAdmin() {
           </Field>
 
           <div className="sm:col-span-2 flex flex-wrap gap-6">
-            <Switch
-              checked={form.is_upgrade}
-              onChange={(v) => setForm({ ...form, is_upgrade: v })}
-              label="Marked as upgrade"
-            />
             <Switch
               checked={form.is_active}
               onChange={(v) => setForm({ ...form, is_active: v })}
@@ -1217,14 +1327,6 @@ export function ProductCatalogAdmin() {
             />
           </Field>
 
-          <div className="sm:col-span-2 flex justify-end gap-2 border-t border-stone-100 pt-4">
-            <Button variant="ghost" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={save} disabled={saving}>
-              {saving ? "Saving…" : editing ? "Update product" : "Create product"}
-            </Button>
-          </div>
         </div>
       </Modal>
 

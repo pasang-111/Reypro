@@ -6,8 +6,9 @@ import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { apiFetch, formatMoney } from "@/lib/api";
 import { getActiveProjectId, pickProject } from "@/lib/stages";
 import { Button } from "@/components/ui/primitives";
+import { LineCard, type SelectionLine } from "@/components/selections/LineCard";
 
-type Run = { phase: string; status: string; has_upgrades: boolean; client_signed_name: string; office_notes: string };
+type Run = { due: number; lines: SelectionLine[]; invoice_id: number | null; phase: string; status: string; has_upgrades: boolean; client_signed_name: string; office_notes: string };
 type Breakdown = {
   total_incl_gst: number;
   model_lines: { name: string; location?: string; quantity: number; total: number }[];
@@ -20,8 +21,8 @@ const STATUS: Record<string, string> = {
   draft: "You are still choosing.",
   submitted: "We are pricing your selections.",
   changes_required: "We asked for changes. Update your selections and submit again.",
-  awaiting_signature: "Priced. Check the items below, then sign to approve.",
-  approved: "Signed. Your invoice follows once the approved documents are finalised.",
+  awaiting_signature: "Check the items below, then sign to approve. Your invoice is raised as soon as you sign.",
+  approved: "Signed. Your invoice is being prepared.",
   awaiting_payment: "Invoiced. Waiting for your payment.",
   partially_paid: "Part paid.",
   ready_to_order: "Approved and ready to order.",
@@ -89,22 +90,35 @@ export default function VariationsPage() {
           <h2 className="font-semibold">{NAMES[p.phase] || p.phase}</h2>
           <p className="mb-3 text-sm text-stone-600">{STATUS[p.status] || p.status.replaceAll("_", " ")}</p>
           {p.office_notes && <p className="mb-3 text-sm text-stone-600">Note from our team: {p.office_notes}</p>}
-          <ul className="divide-y divide-stone-100 text-sm">
-            {p.breakdown.model_lines.filter((l) => l.total > 0).map((l, i) => (
-              <li key={i} className="flex justify-between gap-3 py-2">
-                <span>{l.name}{l.location ? `, ${l.location}` : ""} × {l.quantity}</span>
-                <span>{formatMoney(l.total)}</span>
-              </li>
-            ))}
-            {p.breakdown.colour_lines.filter((c) => c.lump_sum > 0).map((c) => (
-              <li key={c.group} className="flex justify-between gap-3 py-2">
-                <span>Colour: {c.colour} ({c.group}), charged once</span>
-                <span>{formatMoney(c.lump_sum)}</span>
-              </li>
-            ))}
-          </ul>
+          <div className="mb-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {p.lines.map((l) => {
+              const hidden = ["draft", "submitted", "changes_required"].includes(p.status);
+              return (
+                <LineCard key={l.id} line={l} hidePrice={hidden}>
+                  <p className="flex justify-between text-sm">
+                    <span className="text-stone-500">Qty {l.quantity}</span>
+                    {!hidden && l.unit_price != null && <strong>{formatMoney(l.unit_price * l.quantity)}</strong>}
+                  </p>
+                </LineCard>
+              );
+            })}
+          </div>
+          {p.status !== "submitted" && p.breakdown.colour_lines.filter((c) => c.lump_sum > 0).map((c) => (
+            <p key={c.group} className="flex justify-between gap-3 border-t border-stone-100 py-2 text-sm">
+              <span>Colour: {c.colour} ({c.group}), charged once</span>
+              <span>{formatMoney(c.lump_sum)}</span>
+            </p>
+          ))}
           {p.status !== "submitted" && (
-            <p className="border-t border-stone-200 pt-3 font-semibold">Upgrade total incl. GST: {formatMoney(p.breakdown.total_incl_gst)}</p>
+            <p className="border-t border-stone-200 pt-3 font-semibold">
+              {p.status === "awaiting_signature"
+                ? p.due > 0
+                  ? `To be invoiced when you sign, incl. GST: ${formatMoney(p.due)}`
+                  : `Nothing extra to pay. Balance: ${formatMoney(0)}`
+                : p.breakdown.total_incl_gst > 0
+                  ? `Upgrade total incl. GST: ${formatMoney(p.breakdown.total_incl_gst)}`
+                  : `Everything is included. Balance: ${formatMoney(0)}`}
+            </p>
           )}
           {p.status === "awaiting_signature" && (
             <div className="mt-3 flex flex-wrap items-end gap-3">
@@ -116,7 +130,7 @@ export default function VariationsPage() {
             </div>
           )}
           {p.client_signed_name && <p className="mt-2 text-xs text-stone-500">Signed by {p.client_signed_name}</p>}
-          {["awaiting_payment", "partially_paid"].includes(p.status) && (
+          {p.invoice_id && (
             <Link href="/client/payments" className="mt-2 inline-block text-sm underline">View your invoice</Link>
           )}
         </section>

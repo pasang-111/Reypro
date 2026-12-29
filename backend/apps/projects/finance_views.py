@@ -116,9 +116,7 @@ class ProjectInvoicesView(APIView):
             return Response({"detail": "Not found"}, status=404)
         if gst_rate() is None:
             return Response({"detail": "Set GST rate first"}, status=400)
-        from apps.projects.invoicing import approved_docs_done, invoice_dict, open_invoice_for_phase
-        if not approved_docs_done(project):
-            return Response({"detail": "Approve the Approved Docs stage before invoicing."}, status=400)
+        from apps.projects.invoicing import invoice_dict, link_run_to_invoice
         phase = (request.data.get("phase") or "internal") if isinstance(request.data, dict) else "internal"
         issue = bool(request.data.get("issue", True)) if isinstance(request.data, dict) else True
         from apps.projects.models import SelectionPhaseRun
@@ -131,9 +129,7 @@ class ProjectInvoicesView(APIView):
         from apps.projects.models import SelectionPhaseRun
         run = SelectionPhaseRun.objects.filter(project=project, phase=phase).first()
         if run and run.invoice_id is None and run.status == "approved":
-            run.invoice = inv
-            run.status = "awaiting_payment"
-            run.save(update_fields=["invoice", "status", "updated_at"])
+            link_run_to_invoice(run, inv)
         return Response(invoice_dict(inv), status=201)
 
 

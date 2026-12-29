@@ -7,6 +7,8 @@ from __future__ import annotations
 from django.core.cache import cache
 import csv
 import io
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
@@ -497,6 +499,53 @@ class QuickProductView(APIView):
         access = sync_product_access([product.id])
         return Response({"id": product.id, "name": product.name, "variants": made,
                          "projects_with_access": access}, status=201)
+
+
+class ProductPackagesView(APIView):
+    """Included / upgrade / unavailable per package for one product, set from the product dialog.
+
+    GET -> {packages: [{code, name, state, price, varies}]}   PUT {packages: {code: {state, price}}}
+    A change applies to the product and all of its colours. Untouched packages are left alone.
+    """
+    permission_classes = [permissions.IsAuthenticated, IsOffice]
+
+    def get(self, request, pk):
+        variants = list(CatalogProductVariant.objects.filter(product_id=pk).values_list("id", flat=True))
+        rows = list(PackageAvailability.objects.filter(
+            Q(target_type="product", target_id=pk) | Q(target_type="variant", target_id__in=variants)))
+        out = []
+        for p in InclusionPackage.objects.filter(is_active=True).order_by("sort_order", "name"):
+            mine = [r for r in rows if r.package_id == p.id]
+            row = next((r for r in mine if r.target_type == "product"), mine[0] if mine else None)
+            out.append({
+                "code": p.code, "name": p.name,
+                "state": row.state if row else "unavailable",
+                "price": float(row.upgrade_price_inc_gst) if row and row.upgrade_price_inc_gst is not None else None,
+                "varies": len({(r.state, r.upgrade_price_inc_gst) for r in mine}) > 1,
+            })
+        return Response({"packages": out})
+
+    def put(self, request, pk):
+        product = get_object_or_404(CatalogProduct, pk=pk)
+        cells = request.data.get("packages")
+        if not isinstance(cells, dict):
+            return Response({"detail": "packages is required."}, status=400)
+        pkg_by_code = {p.code: p for p in InclusionPackage.objects.filter(is_active=True)}
+        try:
+            with transaction.atomic():
+                QuickProductView._cells(request, "product", product.id, cells, pkg_by_code)
+                for vid in CatalogProductVariant.objects.filter(product=product).values_list("id", flat=True):
+                    QuickProductView._cells(request, "variant", vid, cells, pkg_by_code)
+                AuditLog.objects.create(
+                    actor=request.user, action="product.packages", entity_type="CatalogProduct",
+                    entity_id=str(product.id), after={"packages": cells})
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        from apps.projects.catalog_cache import bump_catalog_version
+        from apps.projects.pricing import sync_product_access
+        bump_catalog_version()
+        sync_product_access([product.id])
+        return self.get(request, pk)
 
 
 class CopyPackageView(APIView):

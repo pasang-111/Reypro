@@ -18,6 +18,7 @@ const PRIMARY: NavItem[] = [
   { href: "/client/progress", label: "Progress", icon: "📈" },
   { href: "/client/selections", label: "Selections", icon: "✅" },
   { href: "/client/colours", label: "Colours", icon: "🎨" },
+  { href: "/client/variations", label: "Approve & Sign", icon: "✍️" },
   { href: "/client/payments", label: "Invoices", icon: "💳" },
 ];
 

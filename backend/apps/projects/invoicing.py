@@ -1,7 +1,7 @@
 """
 Invoice lifecycle for client upgrade variations (§10 step 6).
 
-  client signs → Approved Docs stage approved → invoice issued
+  client signs → invoice issued ($0 and already settled when everything is included)
 
   generate (draft) → issue (pending) → payments → partially_paid → paid
                                     ↘ void (with reason; payments must net to 0)
@@ -90,20 +90,14 @@ def create_invoice_from_breakdown(project, breakdown: dict, *, actor=None, stage
     stage_key = STAGE_TO_PHASE.get(stage_key, stage_key) if stage_key else ""
 
     total = _money(breakdown.get("total_incl_gst"))
-    if total <= 0:
-        raise InvoiceError("Nothing to invoice: there are no upgrade charges.")
+    if total < 0 or not (breakdown.get("model_lines") or breakdown.get("colour_lines")):
+        raise InvoiceError("Nothing to invoice.")
 
     if stage_key:
-        existing = ProjectInvoice.objects.filter(
-            project=project, related_stage_key=stage_key
-        ).exclude(status="void").first()
-        if existing:
-            raise InvoiceError(
-                f"Invoice {existing.invoice_number} already exists for this phase. "
-                "Void it first if it needs to be reissued."
-            )
+        void_zero_invoice(project, stage_key, actor=actor, reason="Replaced by a new invoice")
 
     split = split_gst(total, gst_rate(project))
+    nothing_owed = total == 0
     colour_total = _money(breakdown.get("colour_total"))
     model_total = _money(breakdown.get("model_total"))
 
@@ -114,11 +108,11 @@ def create_invoice_from_breakdown(project, breakdown: dict, *, actor=None, stage
                 inv = ProjectInvoice.objects.create(
                     project=project,
                     invoice_number=next_invoice_number(),
-                    status="pending" if issue else "draft",
+                    status=("paid" if nothing_owed else "pending") if issue else "draft",
                     package_tier=project_package(project) or "",
                     related_stage_key=stage_key or "",
                     issue_date=today if issue else None,
-                    due_date=(today + timedelta(days=_due_days())) if issue else None,
+                    due_date=(today + timedelta(days=_due_days())) if issue and not nothing_owed else None,
                     subtotal_excl_gst=split["ex_gst"],
                     gst=split["gst"],
                     total_incl_gst=total,
@@ -138,8 +132,8 @@ def create_invoice_from_breakdown(project, breakdown: dict, *, actor=None, stage
                 for ml in breakdown.get("model_lines") or []:
                     sort += 1
                     ProjectInvoiceLine.objects.create(
-                        invoice=inv, line_type="model",
-                        description=ml.get("name") or "Model upgrade",
+                        invoice=inv, line_type="model", item_id=ml.get("id"),
+                        description=(ml.get("name") or "Model upgrade")[:255],
                         location=ml.get("location") or "",
                         quantity=_money(ml.get("quantity") or 1),
                         unit_price=_money(ml.get("unit")),
@@ -158,25 +152,16 @@ def create_invoice_from_breakdown(project, breakdown: dict, *, actor=None, stage
     raise InvoiceError("Could not allocate an invoice number.")
 
 
-def approved_docs_done(project) -> bool:
-    """Upgrades are billed only once the Approved Docs stage is approved."""
-    return ApprovalStage.objects.filter(
-        project=project, stage_key="approved_docs", status__in=("approved", "overridden")).exists()
-
-
 def invoice_signed_phases(project, *, actor=None, phase: str = "") -> list:
-    """Invoice every signed, unbilled upgrade phase (or just `phase`), if Approved Docs is done.
+    """Invoice every signed, unbilled phase (or just `phase`).
 
-    A failure never undoes the approval or signature: it is audited and the phase
-    stays in the office "waiting for an invoice" list.
+    A failure never undoes the signature: it is audited and the office can generate
+    the invoice from the Pricing page.
     """
-    if not approved_docs_done(project):
-        return []
     from apps.projects.pricing import generate_invoice_from_variation
 
     runs = SelectionPhaseRun.objects.filter(
-        project=project, status="approved", has_upgrades=True, skip_invoice=False,
-        invoice__isnull=True, client_signed_at__isnull=False,
+        project=project, status="approved", invoice__isnull=True, client_signed_at__isnull=False,
     ).order_by("-phase")  # sof before internal
     if phase:
         runs = runs.filter(phase=phase)
@@ -194,11 +179,67 @@ def invoice_signed_phases(project, *, actor=None, phase: str = "") -> list:
                 entity_id=str(run.pk), after={"phase": run.phase}, reason=str(e)[:300],
             )
             continue
-        run.invoice, run.status = inv, "awaiting_payment"
-        run.save(update_fields=["invoice", "status", "updated_at"])
-        _phase_lines(project, run.phase).filter(is_approved=True).update(selection_status="awaiting_payment")
+        link_run_to_invoice(run, inv)
         created.append(inv)
     return created
+
+
+def billed_item_ids(project) -> set[int]:
+    """Selection lines already on a live invoice that has money on it."""
+    return set(ProjectInvoiceLine.objects.filter(
+        invoice__project=project, invoice__total_incl_gst__gt=0, item_id__isnull=False,
+    ).exclude(invoice__status="void").values_list("item_id", flat=True))
+
+
+def _invoice_items(inv, phase):
+    """The selection lines an invoice covers (older invoices without links: the whole phase)."""
+    ids = [i for i in inv.lines.values_list("item_id", flat=True) if i]
+    lines = _phase_lines(inv.project, phase).filter(is_approved=True)
+    return lines.filter(pk__in=ids) if ids else lines
+
+
+def sync_phase_status(project, phase: str) -> None:
+    """A phase can carry several invoices: it is ready to order only when none is open."""
+    from apps.projects.selection_lifecycle import GOODS_MOVING
+
+    invoices = list(ProjectInvoice.objects.filter(project=project, related_stage_key=phase)
+                    .exclude(status__in=("void", "draft")))
+    if not invoices:
+        return
+    for inv in sorted(invoices, key=lambda i: i.status != "paid"):  # open invoices applied last
+        lines = _invoice_items(inv, phase).exclude(selection_status__in=GOODS_MOVING)
+        if inv.status == "paid":
+            lines.update(selection_status="ready_to_order", procurement_status="ready_to_order")
+        else:
+            lines.update(selection_status="partially_paid" if inv.status == "partially_paid" else "awaiting_payment")
+    run = SelectionPhaseRun.objects.filter(project=project, phase=phase).first()
+    if not run or run.status in ("draft", "submitted", "awaiting_signature", "changes_required"):
+        return  # a newer round of selections is still in progress
+    states = {i.status for i in invoices}
+    run.status = ("partially_paid" if "partially_paid" in states
+                  else "awaiting_payment" if "pending" in states else "ready_to_order")
+    run.save(update_fields=["status", "updated_at"])
+
+
+def link_run_to_invoice(run, inv) -> None:
+    """Move the signed phase on: wait for payment, or ready to order when nothing is owed."""
+    run.invoice, run.status = inv, "approved"
+    run.save(update_fields=["invoice", "status", "updated_at"])
+    sync_phase_status(run.project, run.phase)
+
+
+def void_zero_invoice(project, phase: str, *, actor=None, reason: str = "") -> None:
+    """Quietly retire a $0 invoice that is being replaced (no 'do not pay' email)."""
+    from apps.projects.phase_utils import STAGE_TO_PHASE
+
+    for inv in ProjectInvoice.objects.filter(
+            project=project, related_stage_key=STAGE_TO_PHASE.get(phase, phase), total_incl_gst=0
+    ).exclude(status="void"):
+        inv.status = "void"
+        inv.notes = (inv.notes + "\n" if inv.notes else "") + f"VOID: {reason}"
+        inv.save(update_fields=["status", "notes", "updated_at"])
+        SelectionPhaseRun.objects.filter(invoice=inv).update(invoice=None)
+        _audit(actor, "invoice.void", inv, after={"status": "void"}, reason=reason)
 
 
 def outstanding_upgrade_items(project) -> list[str]:
@@ -214,7 +255,8 @@ def outstanding_upgrade_items(project) -> list[str]:
         status__in=("submitted", "awaiting_signature", "approved"),
     ).order_by("-phase")
     items += [f"{run.phase} upgrades not invoiced yet" for run in runs
-              if not open_invoice_for_phase(project, run.phase)]
+              if run.status in ("submitted", "awaiting_signature")
+              or not open_invoice_for_phase(project, run.phase)]
     return items
 
 
@@ -297,12 +339,13 @@ def void_invoice(inv: ProjectInvoice, *, reason: str, actor=None) -> ProjectInvo
     _audit(actor, "invoice.void", inv, before=before, after={"status": "void"}, reason=reason)
     _notify_client_invoice(inv, "Invoice cancelled",
                            f"Invoice {inv.invoice_number} has been cancelled. Please do not pay it.")
-    run = SelectionPhaseRun.objects.filter(invoice=inv).first()
-    if run and run.status in ("invoiced", "awaiting_payment", "partially_paid"):
-        run.invoice = None
+    run = SelectionPhaseRun.objects.filter(project=inv.project, phase=inv.related_stage_key).first()
+    if run and run.status in ("invoiced", "awaiting_payment", "partially_paid", "ready_to_order"):
+        if run.invoice_id == inv.pk:
+            run.invoice = None
         run.status = "approved"
         run.save(update_fields=["invoice", "status", "updated_at"])
-        _phase_lines(inv.project, run.phase).filter(is_approved=True).update(selection_status="approved")
+        _invoice_items(inv, run.phase).update(selection_status="approved")
     return inv
 
 
@@ -314,23 +357,12 @@ def _phase_lines(project, phase):
 
 
 def _sync_phase_after_payment(inv: ProjectInvoice):
-    run = SelectionPhaseRun.objects.filter(invoice=inv).first()
-    if not run:
-        return
-    lines = _phase_lines(inv.project, run.phase).filter(is_approved=True)
-    if inv.status == "paid":
-        run.status = "ready_to_order"
-        lines.update(selection_status="ready_to_order", procurement_status="ready_to_order")
-    elif inv.status == "partially_paid":
-        run.status = "partially_paid"
-        lines.update(selection_status="partially_paid")
-    else:
-        run.status = "awaiting_payment"
-        lines.update(selection_status="awaiting_payment")
-    run.save(update_fields=["status", "updated_at"])
+    sync_phase_status(inv.project, inv.related_stage_key)
 
 
 def _issued_text(inv) -> str:
+    if not inv.total_incl_gst:
+        return f"Invoice {inv.invoice_number} is ready. Everything is included: there is nothing to pay."
     due = f", due {inv.due_date:%d %b %Y}" if inv.due_date else ""
     return f"Invoice {inv.invoice_number} for ${inv.total_incl_gst:,.2f} is ready{due}."
 
@@ -416,6 +448,13 @@ def invoice_dict(inv: ProjectInvoice, *, lines=True, payments=False) -> dict:
     return d
 
 
+def _client_invoice(inv) -> dict:
+    data = invoice_dict(inv, payments=True)
+    data["payments"] = [{k: p[k] for k in ("id", "amount", "method_label", "reference", "paid_on")}
+                        for p in data["payments"]]
+    return data
+
+
 def payment_snapshot(project, *, for_client: bool = False) -> dict:
     qs = ProjectInvoice.objects.filter(project=project).prefetch_related("lines").order_by("-id")
     if for_client:
@@ -434,7 +473,7 @@ def payment_snapshot(project, *, for_client: bool = False) -> dict:
     else:
         st = "pending"
     return {
-        "invoices": [invoice_dict(i) for i in invoices],
+        "invoices": [_client_invoice(i) if for_client else invoice_dict(i) for i in invoices],
         "total_invoiced": float(total),
         "total_paid": float(paid),
         "outstanding": float(outstanding),

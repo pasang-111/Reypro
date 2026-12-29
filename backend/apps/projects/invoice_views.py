@@ -11,8 +11,11 @@ POST /api/office/projects/<pk>/invoices/            generate from current variat
 GET  /api/client/projects/<pk>/invoices/            client: own invoices (no drafts)
 """
 from datetime import date
+from io import BytesIO
+from xml.sax.saxutils import escape
 
 from django.db.models import Q, Sum
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import permissions, status
 from rest_framework.response import Response
@@ -20,7 +23,6 @@ from rest_framework.views import APIView
 
 from apps.projects.invoicing import (
     InvoiceError, invoice_dict, issue_invoice, record_payment, void_invoice, payment_snapshot,
-    approved_docs_done,
 )
 from apps.projects.models import ProjectInvoice, ProjectInvoicePayment, ReyproProject, SelectionPhaseRun
 from apps.projects.office_views import IsOffice
@@ -150,7 +152,6 @@ class BillableProjectsView(APIView):
                 "signed_by": run.client_signed_name,
                 "signed_at": run.client_signed_at.isoformat() if run.client_signed_at else None,
                 "upgrade_total": total,
-                "docs_approved": approved_docs_done(p),
             })
         return Response({"results": out})
 
@@ -163,3 +164,51 @@ class ClientInvoicesView(APIView):
         if not project:
             return Response({"detail": "Project not found."}, status=404)
         return Response(payment_snapshot(project, for_client=True)["invoices"])
+
+
+class ClientInvoicePdfView(APIView):
+    """The client's own issued invoice as a PDF."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, pk, invoice_id):
+        inv = (ProjectInvoice.objects.select_related("project", "project__client", "project__brand")
+               .filter(pk=invoice_id, project_id=pk, project__client=request.user, project__is_active=True)
+               .exclude(status="draft").first())
+        if not inv:
+            return Response({"detail": "Not found"}, status=404)
+        response = HttpResponse(_pdf(invoice_dict(inv)), content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{inv.invoice_number}.pdf"'
+        return response
+
+
+def _pdf(d: dict) -> bytes:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    style = getSampleStyleSheet()
+    text = lambda value, name="BodyText": Paragraph(escape(str(value)), style[name])
+    money = lambda value: f"${value:,.2f}"
+    rows = [["Description", "Qty", "Total incl. GST"]]
+    for line in d["lines"]:
+        label = ", ".join(x for x in (line["description"], line["location"]) if x)
+        rows.append([text(label), f"{line['qty']:g}",
+                     money(line["total_incl_gst"]) if line["total_incl_gst"] else "Included"])
+    totals = [("Subtotal excl. GST", "subtotal_excl_gst"), ("GST", "gst"), ("Total incl. GST", "total_incl_gst"),
+              ("Paid", "amount_paid"), ("Balance due", "balance_due")]
+    rows += [[label, "", money(d[key])] for label, key in totals]
+    table = Table(rows, colWidths=[330, 50, 110], repeatRows=1)
+    table.setStyle(TableStyle([
+        ("LINEBELOW", (0, 0), (-1, 0), 1, colors.black), ("LINEABOVE", (0, -5), (-1, -5), 1, colors.black),
+        ("ALIGN", (1, 0), (-1, -1), "RIGHT"), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+    ]))
+    story = [text(d["company_name"] or "Tax invoice", "Title"), text(f"Tax invoice {d['invoice_number']}", "Heading2"),
+             text(f"{d['client_name']}, {d['project_name']}")]
+    story += [text(x) for x in (d["site_address"], d["issue_date"] and f"Issued {d['issue_date']}",
+                                d["due_date"] and f"Due {d['due_date']}",
+                                d["status"] == "void" and "VOID: do not pay") if x]
+    out = BytesIO()
+    SimpleDocTemplate(out, pagesize=A4, title=d["invoice_number"]).build(story + [Spacer(1, 16), table])
+    return out.getvalue()

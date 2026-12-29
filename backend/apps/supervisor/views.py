@@ -837,9 +837,11 @@ class StageReviewView(APIView):
                 from apps.projects.invoicing import open_invoice_for_phase
                 from apps.projects.selection_lifecycle import get_or_create_run, refresh_upgrade_flags
                 run = refresh_upgrade_flags(get_or_create_run(project, review_phase))
-                if run.has_upgrades and not run.client_signed_at and not open_invoice_for_phase(project, review_phase):
+                unsigned = (run.has_upgrades and not run.client_signed_at
+                            and not open_invoice_for_phase(project, review_phase))
+                if unsigned or run.status in ("submitted", "awaiting_signature"):
                     return Response(
-                        {"detail": "The client has to sign the priced upgrades first "
+                        {"detail": "The client has to sign the priced selections first "
                                    "(Admin → Pricing → Approve and send to client)."},
                         status=400)
 
@@ -954,7 +956,7 @@ class StageReviewView(APIView):
                 from apps.projects.selection_lifecycle import sync_run_after_stage_approval
                 sync_run_after_stage_approval(project, review_phase, open_invoice_for_phase(project, review_phase))
 
-            # Invoices are raised when Approved Docs is approved, not before
+            # Back-stop for anything signed earlier that has no invoice yet
             invoice_id = None
             if stage.stage_key == "approved_docs":
                 created = invoice_signed_phases(project, actor=actor)
@@ -1045,8 +1047,7 @@ class StageReviewView(APIView):
             blocked = self._payment_gate(request, stage, project)
             if blocked:
                 return blocked
-            from apps.projects.invoicing import approved_docs_done, invoice_signed_phases
-            docs_were_done = approved_docs_done(project)
+            from apps.projects.invoicing import invoice_signed_phases
             stage.status = "overridden"
             stage.reviewed_at = timezone.now()
             stage.reviewed_by = actor
@@ -1080,8 +1081,7 @@ class StageReviewView(APIView):
 
             project.advance_stage(next_stage, actor=actor)
             project.recompute_progress_from_stages(save=True)
-            if not docs_were_done:
-                invoice_signed_phases(project, actor=actor)
+            invoice_signed_phases(project, actor=actor)
             AuditLog.objects.create(
                 actor=actor,
                 project=project,

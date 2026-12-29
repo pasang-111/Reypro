@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
-import { apiFetch, apiFetchCached, formatMoney, peekCache, storeCache } from "@/lib/api";
+import { apiBlob, apiFetch, apiFetchCached, formatMoney, peekCache, saveBlob, storeCache } from "@/lib/api";
 import { Button } from "@/components/ui/primitives";
 import { getActiveProjectId, pickProject } from "@/lib/stages";
 
@@ -27,6 +27,7 @@ type Invoice = {
   amount_paid?: number;
   balance_due?: number;
   lines?: InvoiceLine[];
+  payments?: { id: number; amount: number; method_label: string; reference?: string; paid_on: string }[];
 };
 
 type PaymentSummary = {
@@ -158,6 +159,19 @@ export default function ClientPaymentsPage() {
   }, []);
 
   const invoices = summary?.invoices || [];
+  const [historyFor, setHistoryFor] = useState<Invoice["id"] | null>(null);
+
+  async function download(inv: Invoice) {
+    setError("");
+    try {
+      const project = getActiveProjectId() || pickProject(await apiFetchCached<any>("/api/client/projects/"))?.id;
+      const owner = (inv as { project_id?: number }).project_id || project;
+      const { blob, filename } = await apiBlob(`/api/client/projects/${owner}/invoices/${inv.id}/pdf/`, { role: "client" });
+      saveBlob(blob, filename || `${inv.invoice_number}.pdf`);
+    } catch (e: any) {
+      setError(e?.message || "Could not download the invoice.");
+    }
+  }
 
   return (
     <ClientLuxuryShell packageTier={packageTier} clientName={clientName || "Client"}>
@@ -225,7 +239,7 @@ export default function ClientPaymentsPage() {
                         inv.issue_date && `Issue ${inv.issue_date}`,
                         inv.due_date && `Due ${inv.due_date}`,
                         inv.company_name,
-                        inv.status,
+                        total === 0 && inv.status === "paid" ? "No balance due" : inv.status,
                       ]
                         .filter(Boolean)
                         .join(" · ")}
@@ -248,7 +262,7 @@ export default function ClientPaymentsPage() {
                             <td className="px-4 py-2.5 text-stone-500">{r.location || "—"}</td>
                             <td className="px-4 py-2.5">{r.qty ?? 1}</td>
                             <td className="px-4 py-2.5 text-right font-medium">
-                              {formatMoney(r.total_incl_gst ?? r.unit_price ?? 0)}
+                              {Number(r.total_incl_gst) === 0 ? "Included" : formatMoney(r.total_incl_gst ?? r.unit_price ?? 0)}
                             </td>
                           </tr>
                         ))}
@@ -278,10 +292,21 @@ export default function ClientPaymentsPage() {
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2 border-t border-stone-100 px-4 py-4">
-                    {balance > 0 && <Button>Pay now</Button>}
-                    <Button variant="outline">Download PDF</Button>
-                    <Button variant="ghost">Payment history</Button>
+                    <Button variant="outline" onClick={() => download(inv)}>Download PDF</Button>
+                    <Button variant="ghost" aria-expanded={historyFor === inv.id}
+                      onClick={() => setHistoryFor(historyFor === inv.id ? null : inv.id)}>Payment history</Button>
                   </div>
+                  {historyFor === inv.id && (
+                    <ul className="divide-y divide-stone-100 border-t border-stone-100 px-4 text-sm">
+                      {(inv.payments || []).map((p) => (
+                        <li key={p.id} className="flex justify-between gap-3 py-2">
+                          <span>{[p.paid_on, p.method_label, p.reference].filter(Boolean).join(", ")}</span>
+                          <span className="font-medium">{formatMoney(p.amount)}</span>
+                        </li>
+                      ))}
+                      {!inv.payments?.length && <li className="py-2 text-stone-500">No payments recorded yet.</li>}
+                    </ul>
+                  )}
                 </div>
               );
             })

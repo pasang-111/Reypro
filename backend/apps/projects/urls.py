@@ -1,4 +1,4 @@
-from .invoice_views import ClientInvoicesView
+from .invoice_views import ClientInvoicePdfView, ClientInvoicesView
 from .cart_views import (
     ClientCartView, ClientCartAddView, ClientCartItemView, ClientCartCheckoutView, ClientInclusionsView,
 )
@@ -112,6 +112,7 @@ urlpatterns = [
         ClientInvoicesView.as_view(),
         name="client-project-invoices",
     ),
+    path("projects/<int:pk>/invoices/<int:invoice_id>/pdf/", ClientInvoicePdfView.as_view()),
     path(
         "projects/<int:pk>/payments/",
         ClientProjectPaymentsView.as_view(),

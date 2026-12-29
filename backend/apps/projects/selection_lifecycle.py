@@ -1,8 +1,9 @@
 """
 Selection lifecycle (see SELECTION_LIFECYCLE.md).
 
-draft -> submitted -> (awaiting_signature -> approved -> Approved Docs -> invoice -> paid) -> ready_to_order
-Fully included phases skip signature, invoice and payment.
+draft -> submitted -> awaiting_signature -> (client signs) -> invoice
+  upgrades      -> awaiting_payment -> paid -> ready_to_order
+  all included  -> $0 invoice (no balance) -> ready_to_order
 
 REBUILT from the callers and tests after the original file was overwritten.
 If the original can be recovered from Git, prefer it.
@@ -109,9 +110,9 @@ def submit_phase(project, phase: str, *, actor=None, send_email: bool = True) ->
     if not lines.exists():
         raise ValueError("There is nothing new to submit.")
     lines.update(selection_status="submitted")
-    run.status = "submitted"
+    run.status, run.invoice = "submitted", None
     run.client_signed_name, run.client_signed_at = "", None
-    run.save(update_fields=["status", "client_signed_name", "client_signed_at", "updated_at"])
+    run.save(update_fields=["status", "invoice", "client_signed_name", "client_signed_at", "updated_at"])
     refresh_upgrade_flags(run)
     _set_stage(project, run.phase, status="submitted", submitted_at=timezone.now(), is_locked=True)
     _audit(actor, project, "selection.submit", run)
@@ -127,12 +128,15 @@ def submit_phase(project, phase: str, *, actor=None, send_email: bool = True) ->
 
 @transaction.atomic
 def office_request_changes(project, phase: str, *, notes: str = "", actor=None) -> SelectionPhaseRun:
-    from apps.projects.invoicing import open_invoice_for_phase
+    from apps.projects.invoicing import billed_item_ids, void_zero_invoice
 
     run = get_or_create_run(project, phase)
-    if open_invoice_for_phase(project, run.phase):
+    billed = billed_item_ids(project)
+    lines = _lines(project, run.phase)
+    if lines.filter(pk__in=billed).exists() and not lines.exclude(pk__in=billed).exists():
         raise ValueError("Void this phase's invoice before asking for changes.")
-    _lines(project, run.phase).exclude(selection_status__in=GOODS_MOVING).update(
+    void_zero_invoice(project, run.phase, actor=actor, reason="Changes requested")
+    lines.exclude(pk__in=billed).exclude(selection_status__in=GOODS_MOVING).update(
         selection_status="changes_required", is_approved=False, approved_at=None, approved_by=None)
     run.status, run.office_notes = "changes_required", notes or ""
     run.client_signed_name, run.client_signed_at, run.invoice = "", None, None
@@ -150,7 +154,9 @@ def _approve_lines(project, run, actor, status):
               "selection_status": status}
     if status == "ready_to_order":
         fields["procurement_status"] = "ready_to_order"
-    _lines(project, run.phase).exclude(selection_status__in=GOODS_MOVING).update(**fields)
+    from apps.projects.invoicing import billed_item_ids
+    _lines(project, run.phase).exclude(selection_status__in=GOODS_MOVING).exclude(
+        pk__in=billed_item_ids(project)).update(**fields)
     _set_stage(project, run.phase, status="approved", is_locked=True,
                reviewed_at=timezone.now(), reviewed_by=actor, lock_override="")
     ProjectColourSelection.objects.filter(project=project, is_locked=False).update(is_locked=True)
@@ -165,29 +171,30 @@ def office_approve_for_signature(project, phase: str, *, notes: str = "", actor=
     run = get_or_create_run(project, phase)
     if run.status != "submitted":
         raise ValueError("Only submitted selections can be approved.")
+    if not _lines(project, run.phase).exists():
+        raise ValueError("There is nothing to approve.")
     if _lines(project, run.phase).filter(unit_price__isnull=True).exists():
         raise ValueError("Price every line before approving.")
     refresh_upgrade_flags(run)
     run.office_notes = notes or ""
-    if run.has_upgrades:
-        run.status = "awaiting_signature"
-        _lines(project, run.phase).filter(selection_status="submitted").update(
-            selection_status="awaiting_signature")
-    else:
-        run.status = "ready_to_order"
-        _approve_lines(project, run, actor, "ready_to_order")
+    # Every phase is signed, including all-included ones: the signature raises the invoice
+    run.status = "awaiting_signature"
+    _lines(project, run.phase).filter(selection_status="submitted").update(
+        selection_status="awaiting_signature")
     run.save(update_fields=["status", "office_notes", "updated_at"])
     _audit(actor, project, "selection.approve", run)
 
     from apps.projects.notify import notify_client
-    notify_client(project, run.phase, title=(
-        "Your selections need your signature" if run.has_upgrades else "Your selections are approved"))
+    notify_client(project, run.phase, title="Your selections need your signature",
+                  link="/client/variations")
     return run
 
 
 @transaction.atomic
 def client_sign_phase(project, phase: str, *, typed_name: str, actor=None, ip: str = "") -> SelectionPhaseRun:
-    run = get_or_create_run(project, phase)
+    get_or_create_run(project, phase)
+    # Row lock: a double click must not sign (and invoice) twice
+    run = SelectionPhaseRun.objects.select_for_update().get(project=project, phase=_phase(phase))
     if run.status != "awaiting_signature":
         raise ValueError("These selections are not waiting for a signature.")
     if not (typed_name or "").strip():
@@ -199,8 +206,9 @@ def client_sign_phase(project, phase: str, *, typed_name: str, actor=None, ip: s
     _approve_lines(project, run, actor, "approved")
     _audit(actor, project, "selection.client_sign", run, ip=ip, signed_name=run.client_signed_name)
 
-    # Billed now only if Approved Docs is already done; otherwise when it gets approved.
-    from apps.projects.invoicing import invoice_signed_phases
+    # The signature raises the invoice ($0 with no balance when everything is included)
+    from apps.projects.invoicing import invoice_signed_phases, void_zero_invoice
+    void_zero_invoice(project, run.phase, actor=actor, reason="Replaced after a new signature")
     invoice_signed_phases(project, actor=actor, phase=run.phase)
     run.refresh_from_db()
     return run
@@ -208,13 +216,17 @@ def client_sign_phase(project, phase: str, *, typed_name: str, actor=None, ip: s
 
 def mark_paid(project, phase: str, *, partial: bool = False, actor=None) -> SelectionPhaseRun:
     run = get_or_create_run(project, phase)
-    if run.status not in ("invoiced", "awaiting_payment", "partially_paid") or not run.invoice:
+    from apps.projects.models import ProjectInvoice
+    invoice = ProjectInvoice.objects.filter(
+        project=project, related_stage_key=run.phase, status__in=("pending", "partially_paid")
+    ).order_by("id").first()
+    if not invoice:
         raise ValueError("There is no unpaid invoice for this phase.")
     if partial:
         raise ValueError("Record the part payment amount on the invoice.")
     from apps.projects.invoicing import record_payment
 
-    record_payment(run.invoice, amount=run.invoice.balance_due, actor=actor)
+    record_payment(invoice, amount=invoice.balance_due, actor=actor)
     run.refresh_from_db()
     return run
 
@@ -223,15 +235,14 @@ def sync_run_after_stage_approval(project, phase: str, invoice=None) -> Selectio
     """The stage review screen approved a phase: bring the run and lines into step."""
     run = get_or_create_run(project, phase)
     refresh_upgrade_flags(run)
-    lines = _lines(project, run.phase).filter(is_approved=True).exclude(selection_status__in=GOODS_MOVING)
     if invoice:
-        status = {"paid": "ready_to_order", "partially_paid": "partially_paid"}.get(
-            invoice.status, "awaiting_payment")
-        run.invoice = invoice
-    else:
-        status = "approved" if run.has_upgrades else "ready_to_order"
+        from apps.projects.invoicing import link_run_to_invoice
+        link_run_to_invoice(run, invoice)
+        return run
+    status = "approved" if run.has_upgrades else "ready_to_order"
     run.status = status
-    run.save(update_fields=["status", "invoice", "updated_at"])
+    run.save(update_fields=["status", "updated_at"])
     extra = {"procurement_status": "ready_to_order"} if status == "ready_to_order" else {}
-    lines.update(selection_status=status, **extra)
+    _lines(project, run.phase).filter(is_approved=True).exclude(
+        selection_status__in=GOODS_MOVING).update(selection_status=status, **extra)
     return run

@@ -4,21 +4,21 @@ import { useEffect, useRef, useState } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
 import { apiFetch, apiFetchAll, formatMoney } from "@/lib/api";
 import { Button } from "@/components/ui/primitives";
+import { LineCard, type SelectionLine as Line } from "@/components/selections/LineCard";
 
-type Line = { id: number; name: string; colour: string; location: string; quantity: number; unit_price: number | null; manual: boolean };
 type Phase = {
-  phase: string; status: string; lines: Line[]; editable: boolean; signed: boolean; total: number; invoice_number: string;
+  phase: string; status: string; lines: Line[]; editable: boolean; needs_invoice: boolean; total: number; invoice_number: string;
   colour_lines: { group: string; colour: string; lump_sum: number }[];
 };
-type Desk = { contract_ready: boolean; gst_ready: boolean; docs_approved: boolean; phases: Phase[] };
+type Desk = { contract_ready: boolean; gst_ready: boolean; phases: Phase[] };
 type Draft = { quantity?: string; unit_price?: string };
 const NAMES: Record<string, string> = { sof: "External selections (SOF)", internal: "Internal selections" };
 const NEXT: Record<string, string> = {
   draft: "Client is still choosing", submitted: "Price every line, then approve", changes_required: "Waiting for the client to resubmit",
-  awaiting_signature: "Waiting for the client to sign", approved: "Signed: invoiced after Approved Docs", awaiting_payment: "Waiting for payment",
+  awaiting_signature: "Waiting for the client to sign", approved: "Signed: invoice not raised yet", awaiting_payment: "Waiting for payment",
   partially_paid: "Part paid", ready_to_order: "Ready to order",
 };
-const input = "w-28 rounded border bg-white px-2 py-1.5 text-sm text-stone-900 disabled:bg-stone-100";
+const input = "w-full rounded border bg-white px-2 py-1.5 text-sm text-stone-900 disabled:bg-stone-100";
 
 export default function PricingPage() {
   const [projects, setProjects] = useState<{ id: number; title: string }[]>([]);
@@ -86,15 +86,28 @@ export default function PricingPage() {
     setBusy(false);
   }
 
-  const saveAll = () => run(async () => {
+  async function saveDrafts() {
     let saved = 0;
     for (const [id, body] of Object.entries(drafts)) {
       await apiFetch(`${base}/pricing/${id}/`, { method: "PATCH", body: JSON.stringify(body) });
       setDrafts((all) => { const next = { ...all }; delete next[Number(id)]; return next; });
       saved++;
     }
+    return saved;
+  }
+
+  const saveAll = () => run(async () => {
+    const saved = await saveDrafts();
     return `Saved ${saved} line${saved === 1 ? "" : "s"}.`;
   });
+
+  // Show a client's signature and its invoice when the office comes back to this tab
+  useEffect(() => {
+    if (!projectId || dirty || busy) return;
+    const refresh = () => load(projectId);
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [projectId, dirty, busy]);
 
   const reset = (line: Line) => run(async () => {
     await apiFetch(`${base}/pricing/${line.id}/`, { method: "PATCH", body: JSON.stringify({ reset: true }) });
@@ -108,10 +121,11 @@ export default function PricingPage() {
       const answer = window.prompt("What should the client change?");
       if (answer === null) return;
       notes = answer;
-    } else if (!window.confirm("Approve these prices and send them to the client?")) return;
+    } else if (!window.confirm("Approve these prices and submit them to the client to sign?")) return;
     run(async () => {
+      if (action === "approve") await saveDrafts();
       await apiFetch(`${base}/selection-lifecycle/`, { method: "POST", body: JSON.stringify({ phase, action, notes }) });
-      return action === "approve" ? "Approved." : "Sent back to the client.";
+      return action === "approve" ? "Submitted. The invoice is raised when the client signs." : "Sent back to the client.";
     });
   }
 
@@ -123,7 +137,7 @@ export default function PricingPage() {
   const unpriced = desk?.phases.reduce((n, p) => n + p.lines.filter((l) => l.unit_price == null).length, 0) || 0;
 
   return (
-    <OfficeShell title="Pricing" subtitle="Enter quantities and prices (including GST), save, then approve">
+    <OfficeShell title="Pricing" subtitle="Check quantities and prices (including GST, 0 = included), then approve and submit">
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <select aria-label="Project" className="w-full max-w-md rounded border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900"
           value={projectId} disabled={busy} onChange={(e) => open(e.target.value)}>
@@ -143,7 +157,7 @@ export default function PricingPage() {
       {desk && !desk.gst_ready && <p className="mb-4 text-sm text-rose-700">Set the GST rate in Settings before invoicing.</p>}
 
       {desk?.phases.map((p) => {
-        const missing = p.lines.filter((l) => l.unit_price == null).length;
+        const missing = p.lines.filter((l) => (drafts[l.id]?.unit_price ?? l.unit_price ?? "") === "").length;
         const lines = onlyUnpriced ? p.lines.filter((l) => l.unit_price == null) : p.lines;
         return (
           <section key={p.phase} className="mb-6 rounded-2xl border border-stone-200 bg-white p-4 text-stone-900">
@@ -153,42 +167,40 @@ export default function PricingPage() {
               {p.invoice_number && `, invoice ${p.invoice_number}`}
             </p>
             {!!lines.length && (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="text-xs text-stone-500">
-                    <tr><th className="py-2">Item</th><th>Quantity</th><th>Unit price</th><th className="text-right">Total</th><th /></tr>
-                  </thead>
-                  <tbody>
-                    {lines.map((l) => {
-                      const d = drafts[l.id] || {};
-                      const qty = d.quantity ?? String(l.quantity);
-                      const price = d.unit_price ?? (l.unit_price == null ? "" : String(l.unit_price));
-                      const field = (key: keyof Draft, value: string, label: string) => (
-                        <input type="number" min={key === "quantity" ? "0.01" : "0"} step="0.01" value={value}
-                          aria-label={`${label} for ${l.name}`} placeholder={key === "unit_price" ? "Needs price" : ""}
-                          className={`${input} ${d[key] !== undefined ? "border-amber-500 bg-amber-50" : "border-stone-300"}`}
-                          disabled={!p.editable || busy} onChange={(e) => edit(l, key, e.target.value)}
-                          onKeyDown={(e) => e.key === "Enter" && dirty && saveAll()} />
-                      );
-                      return (
-                        <tr key={l.id} className="border-t border-stone-100">
-                          <td className="py-2 pr-3">
-                            <div className="font-medium">{l.name}</div>
-                            <div className="text-xs text-stone-500">{[l.colour, l.location].filter(Boolean).join(", ")}</div>
-                          </td>
-                          <td>{field("quantity", qty, "Quantity")}</td>
-                          <td>{field("unit_price", price, "Unit price")}</td>
-                          <td className="text-right">{price === "" ? "—" : formatMoney(Number(price) * Number(qty))}</td>
-                          <td className="pl-3 text-right">
-                            {l.manual && p.editable && (
-                              <button type="button" className="text-xs underline" disabled={busy} onClick={() => reset(l)}>Use contract price</button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              <div className="grid gap-4 pb-3 sm:grid-cols-2 xl:grid-cols-3">
+                {lines.map((l) => {
+                  const d = drafts[l.id] || {};
+                  const qty = d.quantity ?? String(l.quantity);
+                  const price = d.unit_price ?? (l.unit_price == null ? "" : String(l.unit_price));
+                  // The card follows what is typed, before it is saved
+                  const shown: Line = {
+                    ...l, unit_price: price === "" ? null : Number(price),
+                    state: price === "" ? "quote" : Number(price) > 0 ? "upgrade" : "included",
+                  };
+                  const field = (key: keyof Draft, value: string, label: string) => (
+                    <label className="text-xs text-stone-500">{label}
+                      <input type="number" min={key === "quantity" ? "0.01" : "0"} step="0.01" value={value}
+                        aria-label={`${label} for ${l.name}`} placeholder={key === "unit_price" ? "Needs price" : ""}
+                        className={`${input} mt-1 block ${d[key] !== undefined ? "border-amber-500 bg-amber-50" : "border-stone-300"}`}
+                        disabled={!p.editable || l.billed || busy} onChange={(e) => edit(l, key, e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && dirty && saveAll()} />
+                    </label>
+                  );
+                  return (
+                    <LineCard key={l.id} line={shown}>
+                      <div className="grid grid-cols-2 gap-2">
+                        {field("quantity", qty, "Quantity")}
+                        {field("unit_price", price, "Unit price")}
+                      </div>
+                      <div className="flex items-center justify-between text-sm">
+                        <strong>{price === "" ? "—" : formatMoney(Number(price) * Number(qty))}</strong>
+                        {l.manual && p.editable && !l.billed && (
+                          <button type="button" className="text-xs underline" disabled={busy} onClick={() => reset(l)}>Use contract price</button>
+                        )}
+                      </div>
+                    </LineCard>
+                  );
+                })}
               </div>
             )}
             {p.colour_lines.map((c) => (
@@ -197,16 +209,16 @@ export default function PricingPage() {
               </div>
             ))}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-stone-200 pt-3">
-              <strong>Saved upgrade total incl. GST: {formatMoney(p.total)}</strong>
+              <strong>To be invoiced, incl. GST: {formatMoney(p.total)}</strong>
               <div className="flex flex-wrap items-center gap-2">
                 {p.status === "submitted" && missing > 0 && <span className="text-xs text-rose-700">{missing} still need a price</span>}
                 {["submitted", "awaiting_signature"].includes(p.status) && (
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => act(p.phase, "request_changes")}>Request changes</Button>
                 )}
                 {p.status === "submitted" && (
-                  <Button size="sm" disabled={busy || !!dirty || missing > 0} onClick={() => act(p.phase, "approve")}>Approve and send to client</Button>
+                  <Button size="sm" disabled={busy || missing > 0} onClick={() => act(p.phase, "approve")}>Approve and submit to client</Button>
                 )}
-                {desk.docs_approved && p.signed && !p.invoice_number && p.total > 0 && <Button size="sm" disabled={busy || !!dirty} onClick={() => invoice(p.phase)}>Generate invoice</Button>}
+                {p.needs_invoice && <Button size="sm" disabled={busy || !!dirty} onClick={() => invoice(p.phase)}>Generate invoice</Button>}
               </div>
             </div>
           </section>

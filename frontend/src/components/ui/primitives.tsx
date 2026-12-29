@@ -1,5 +1,6 @@
 "use client";
 
+import { createPortal } from "react-dom";
 import { cn } from "@/lib/api";
 import {
   ButtonHTMLAttributes,
@@ -302,8 +303,10 @@ export function Modal({
   /** Pinned below the scrolling body (e.g. Save / Cancel buttons) */
   footer?: ReactNode;
 }) {
-  if (!open) return null;
-  return (
+  if (!open || typeof document === "undefined") return null;
+  // Portal to <body>: an animated (transformed) page wrapper would otherwise centre the
+  // dialog on the whole long page, off screen.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         className="absolute inset-0 bg-[var(--rc-charcoal)]/50 backdrop-blur-sm animate-fade-up"
@@ -333,7 +336,8 @@ export function Modal({
           <div className="shrink-0 border-t border-[var(--rc-border-soft)] bg-white px-5 py-3">{footer}</div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
