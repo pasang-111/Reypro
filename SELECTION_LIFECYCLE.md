@@ -1,5 +1,10 @@
 # Selection lifecycle (§10.1–10.3)
 
+> **Current flow (replaces anything below that differs):** the client submits, the office prices and clicks
+> "Approve and submit to client", the client signs, and the invoice is raised at once. Upgrades wait for payment.
+> When everything is included the invoice is $0 with no balance and the phase is ready to order.
+> Approved Docs no longer holds back invoicing.
+
 Pricing always resolves from the **active contract inclusion package**.
 
 ## Happy path
