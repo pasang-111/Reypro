@@ -66,22 +66,24 @@ class SelectionCategorySerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         parent = attrs.get("parent", getattr(self.instance, "parent", None))
         if parent is not None:
-            if parent.parent_id:
-                raise serializers.ValidationError(
-                    {"parent": "Subcategories can only be added under a top-level category."}
-                )
-            if self.instance and parent.pk == self.instance.pk:
-                raise serializers.ValidationError({"parent": "A category cannot be its own parent."})
+            chain = parent.lineage()
+            if self.instance and self.instance.pk in [c.pk for c in chain]:
+                raise serializers.ValidationError({"parent": "A category cannot sit inside itself."})
+            limit = SelectionCategory.MAX_DEPTH
+            if len(chain) + (self.instance.height() if self.instance else 1) > limit:
+                raise serializers.ValidationError({"parent": f"Categories can be {limit} levels deep at most."})
             # Subcategories always live in the same phase as their parent.
             attrs["phase"] = parent.phase
             if "brand" not in attrs and not self.instance:
                 attrs["brand"] = parent.brand
-        if self.instance and "parent" in attrs and attrs["parent"] is not None:
-            if self.instance.children.exists():
-                raise serializers.ValidationError(
-                    {"parent": "This category has its own subcategories, so it cannot become a subcategory."}
-                )
         return attrs
+
+    def update(self, instance, validated_data):
+        before = (instance.parent_id, instance.phase, instance.brand_id)
+        instance = super().update(instance, validated_data)
+        if before != (instance.parent_id, instance.phase, instance.brand_id):
+            instance.refile()
+        return instance
 
 
 class SelectionImageSerializer(serializers.ModelSerializer):
@@ -673,8 +675,8 @@ class CatalogProductSerializer(serializers.ModelSerializer):
         if sub is not None:
             cat = attrs.get("selection_category", getattr(self.instance, "selection_category", None))
             if cat is None:
-                attrs["selection_category"] = sub.parent
-            elif sub.parent_id != cat.pk:
+                attrs["selection_category"] = sub.lineage()[-1]
+            elif sub.pk == cat.pk or cat.pk not in [c.pk for c in sub.lineage()]:
                 raise serializers.ValidationError(
                     {"subcategory": "Subcategory must belong to the selected category."}
                 )
@@ -1010,7 +1012,7 @@ class CatalogProductListSerializer(serializers.ModelSerializer):
     @staticmethod
     def _top(obj):
         cat = obj.selection_category if obj.selection_category_id else None
-        return cat.parent if cat and cat.parent_id else cat
+        return cat.lineage()[-1] if cat else None
 
     def get_category_id(self, obj):
         cat = self._top(obj)

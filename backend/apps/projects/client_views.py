@@ -661,6 +661,11 @@ def _categories_for_project(qs, project):
         .exclude(projects=project)
         .values_list("id", flat=True)
     )
+    frontier = parent_restricted_ids
+    while frontier:  # hide every level below a restricted category
+        frontier = list(SelectionCategory.objects.filter(parent_id__in=frontier)
+                        .exclude(id__in=parent_restricted_ids).values_list("id", flat=True))
+        parent_restricted_ids += frontier
     parent_ok = Q(parent__isnull=True) | ~Q(parent_id__in=parent_restricted_ids)
     return qs.filter(own).filter(parent_ok).distinct()
 
@@ -695,11 +700,8 @@ def _categories_with_assigned_products(project):
         if sub_id:
             ids.add(sub_id)
             sub_ids.add(sub_id)
-    if sub_ids:
-        ids.update(
-            SelectionCategory.objects.filter(pk__in=sub_ids, parent__isnull=False)
-            .values_list("parent_id", flat=True)
-        )
+    for node in SelectionCategory.objects.filter(pk__in=sub_ids):
+        ids.update(c.pk for c in node.lineage())
     return ids
 
 

@@ -1,5 +1,8 @@
 "use client";
 
+import { descendants } from "@/lib/categoryTree";
+import { ProductBulkBar } from "./ProductBulkBar";
+import { ProductMarketInfo, type Insight } from "./ProductMarketInfo";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, formatMoney, cn, mediaUrl, peekCache, storeCache, apiFetchCached } from "@/lib/api";
 import { fileToDataUrl } from "@/lib/image";
@@ -321,6 +324,11 @@ const emptyForm = {
 };
 
 export function ProductCatalogAdmin() {
+  const [picked, setPicked] = useState<number[]>([]);
+  const [insights, setInsights] = useState<Record<string, Insight>>({});
+  useEffect(() => {
+    apiFetch<Record<string, Insight>>("/api/office/catalogue/product-insights/").then(setInsights).catch(() => {});
+  }, []);
   const [items, setItems] = useState<CatalogProduct[]>([]);
   const [categories, setCategories] = useState<SelectionCategory[]>([]);
   const [loading, setLoading] = useState(true);
@@ -449,14 +457,7 @@ export function ProductCatalogAdmin() {
   );
 
   const childrenOf = useCallback(
-    (parentId: number) =>
-      categories
-        .filter((c) => c.parent === parentId && c.is_active !== false)
-        .sort(
-          (a, b) =>
-            (a.sort_order ?? 0) - (b.sort_order ?? 0) ||
-            a.label.localeCompare(b.label)
-        ),
+    (parentId: number) => descendants(categories.filter((c) => c.is_active !== false), parentId),
     [categories]
   );
 
@@ -811,6 +812,9 @@ export function ProductCatalogAdmin() {
         />
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="col-span-full">
+            <ProductBulkBar selected={items.filter((x) => picked.includes(x.id))} shownIds={filtered.map((x) => x.id)} setIds={setPicked} onDone={load} />
+          </div>
           {filtered.map((p) => {
             const imgs = productImagesList(p);
             const colourList = parseColours((p as any).colour_options);
@@ -929,13 +933,6 @@ export function ProductCatalogAdmin() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => toggleActive(p)}
-                      >
-                        {p.is_active === false ? "Enable" : "Disable"}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
                         className="text-rose-600"
                         onClick={() => setConfirmId(p.id)}
                       >
@@ -943,6 +940,12 @@ export function ProductCatalogAdmin() {
                       </Button>
                     </div>
                   </div>
+                  <label className="mt-2 flex items-center gap-2 text-xs font-semibold">
+                    <input type="checkbox" checked={picked.includes(p.id)}
+                      onChange={(e) => setPicked((ids) => (e.target.checked ? [...ids, p.id] : ids.filter((i) => i !== p.id)))} />
+                    Select
+                  </label>
+                  <ProductMarketInfo visible={p.is_active !== false} info={insights[String(p.id)]} onToggle={() => toggleActive(p)} />
                 </div>
               </div>
             );

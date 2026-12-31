@@ -9,9 +9,10 @@ from .office_views import (
 )
 from .catalogue_views import (
     PriceMatrixView, MatrixImportView, PreviewAsPackageView, CostingPanelView,
-    QuickProductView, CopyPackageView, ProductPackagesView,
+    QuickProductView, CopyPackageView, ProductPackagesView, ProductInsightsView, BulkProjectExceptionView,
 )
 from .selection_lifecycle_views import SelectionLifecycleView
+from .upgrade_requests import UpgradeDecisionView, UpgradeInboxView, UpgradeRequestView
 from .invoice_admin import PricingDeskView, PricingLineView, ColourExceptionView
 from .colour_change import OfficeColourChangeView
 from .colour_views import ColourGroupViewSet, ColourFinishViewSet
@@ -56,10 +57,15 @@ urlpatterns = [
     path("matrix/import/", MatrixImportView.as_view()),
     path("matrix/copy-package/", CopyPackageView.as_view()),
     path("catalogue/quick-product/", QuickProductView.as_view()),
+    path("catalogue/project-exceptions/", BulkProjectExceptionView.as_view()),
+    path("catalogue/product-insights/", ProductInsightsView.as_view()),
     path("catalogue/products/<int:pk>/packages/", ProductPackagesView.as_view()),
     path("preview-as-package/", PreviewAsPackageView.as_view()),
     path("costing/variants/<int:variant_id>/", CostingPanelView.as_view()),
     path("projects/<int:pk>/variation/", ProjectVariationView.as_view()),
+    path("upgrade-requests/", UpgradeInboxView.as_view()),
+    path("projects/<int:pk>/upgrade-requests/", UpgradeRequestView.as_view()),
+    path("projects/<int:pk>/upgrade-requests/<int:request_id>/", UpgradeDecisionView.as_view()),
     path("projects/<int:pk>/pricing/", PricingDeskView.as_view()),
     path("projects/<int:pk>/colour-changes/", OfficeColourChangeView.as_view()),
     path("projects/<int:pk>/pricing/<int:line_id>/", PricingLineView.as_view()),

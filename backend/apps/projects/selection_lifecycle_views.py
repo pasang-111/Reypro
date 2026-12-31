@@ -9,6 +9,7 @@ from apps.projects.models import ReyproProject, SelectionPhaseRun
 from apps.projects.selection_lifecycle import (
     get_or_create_run,
     refresh_upgrade_flags,
+    office_reject,
     office_request_changes,
     office_approve_for_signature,
     client_sign_phase,
@@ -79,6 +80,10 @@ class SelectionLifecycleView(APIView):
                 if not IsOffice().has_permission(request, self):
                     return Response({"detail": "Office only"}, status=403)
                 run = office_request_changes(project, phase, notes=notes, actor=request.user)
+            elif action == "reject":
+                if not IsOffice().has_permission(request, self):
+                    return Response({"detail": "Office only"}, status=403)
+                run = office_reject(project, phase, reason=notes, actor=request.user)
             elif action in ("approve", "approve_for_signature"):
                 if not IsOffice().has_permission(request, self):
                     return Response({"detail": "Office only"}, status=403)

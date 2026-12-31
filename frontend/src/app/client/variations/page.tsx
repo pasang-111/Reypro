@@ -7,9 +7,10 @@ import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
 import { apiFetch, formatMoney } from "@/lib/api";
 import { getActiveProjectId, pickProject } from "@/lib/stages";
 import { Button } from "@/components/ui/primitives";
+import { WorkflowStepper } from "@/components/selections/WorkflowStepper";
 import { LineCard, type SelectionLine } from "@/components/selections/LineCard";
 
-type Run = { due: number; lines: SelectionLine[]; invoice_id: number | null; phase: string; status: string; has_upgrades: boolean; client_signed_name: string; office_notes: string };
+type Run = { skip_invoice?: boolean; due: number; lines: SelectionLine[]; invoice_id: number | null; phase: string; status: string; has_upgrades: boolean; client_signed_name: string; office_notes: string };
 type Breakdown = {
   total_incl_gst: number;
   model_lines: { name: string; location?: string; quantity: number; total: number }[];
@@ -27,6 +28,7 @@ const STATUS: Record<string, string> = {
   awaiting_payment: "Invoiced. Waiting for your payment.",
   partially_paid: "Part paid.",
   ready_to_order: "Approved and ready to order.",
+  cancelled: "Rejected. Choose your products again and resubmit.",
 };
 
 export default function VariationsPage() {
@@ -90,6 +92,7 @@ export default function VariationsPage() {
       {shown.map((p) => (
         <section key={p.phase} className="mb-6 rounded-2xl border border-stone-200 bg-white p-4 text-stone-900">
           <h2 className="font-semibold">{NAMES[p.phase] || p.phase}</h2>
+          <WorkflowStepper status={p.status} noPayment={p.skip_invoice} />
           <p className="mb-3 text-sm text-stone-600">{STATUS[p.status] || p.status.replaceAll("_", " ")}</p>
           {p.office_notes && <p className="mb-3 text-sm text-stone-600">Note from our team: {p.office_notes}</p>}
           <div className="mb-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

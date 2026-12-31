@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { OfficeShell } from "@/components/office/OfficeShell";
-import { swrFetch, formatMoney, unwrap, peekCache } from "@/lib/api";
+import { apiFetch, swrFetch, formatMoney, unwrap, peekCache } from "@/lib/api";
 import type { OfficeKPI } from "@/lib/reycorp-types";
 
 type ProjectRow = {
@@ -115,6 +115,10 @@ export default function OfficeDashboardPage() {
     return !(peekCache(KPI_PATH) && peekCache(RECENT_PATH));
   });
   const [error, setError] = useState<string | null>(null);
+  const [upgrades, setUpgrades] = useState<number | null>(null);
+  useEffect(() => {
+    apiFetch<unknown[]>("/api/office/upgrade-requests/").then((r) => setUpgrades(r.length)).catch(() => setUpgrades(null));
+  }, []);
 
   // Count of the two requests that have produced data at least once (cached OR fresh).
   const ready = useRef(0);
@@ -175,7 +179,7 @@ export default function OfficeDashboardPage() {
   return (
     <OfficeShell
       title="Admin dashboard"
-      subtitle="Live CRM · selections · finance — single staff UI"
+      subtitle="Selections, approvals and payments"
       actions={
         <button
           type="button"
@@ -288,26 +292,22 @@ export default function OfficeDashboardPage() {
         </section>
 
         <section className="rounded-2xl border border-[var(--rc-border)] bg-white p-5 shadow-rc-md">
-          <h2 className="font-display text-base font-semibold">Quick actions</h2>
+          <h2 className="font-display text-base font-semibold">Needs your action</h2>
           <div className="mt-4 space-y-2">
             {[
-              { href: "/supervisor/selections", label: "Open Selection Studio", icon: "◇" },
-              { href: "/admin/products", label: "Product catalogue", icon: "▣" },
-              { href: "/admin/categories", label: "Categories by phase", icon: "☰" },
-              { href: "/admin/packages", label: "Inclusion packages", icon: "◆" },
-              { href: "/admin/pricing", label: "Pricing", icon: "#" },
-              { href: "/admin/invoices", label: "Invoices & payments", icon: "$" },
-              { href: "/admin/brands", label: "Companies", icon: "⬡" },
+              { href: "/admin/upgrades", label: "Upgrade requests to price", n: upgrades },
+              { href: "/admin/approvals", label: "Selections to review", n: kpi.waiting_for_approval },
+              { href: "/admin/approvals", label: "Waiting on client signature", n: kpi.awaiting_signature },
+              { href: "/admin/deadlines", label: "Overdue selections", n: kpi.overdue_selections },
+              { href: "/admin/invoices", label: "Unpaid invoices", n: kpi.unpaid_invoices },
+              { href: "/admin/suppliers", label: "Purchase orders pending", n: kpi.pending_purchase_orders },
             ].map((a) => (
-              <Link
-                key={a.href}
-                href={a.href}
-                className="flex items-center gap-3 rounded-xl border border-transparent px-3 py-2.5 text-sm font-medium text-stone-700 transition hover:border-[var(--rc-gold)]/30 hover:bg-[var(--rc-gold-soft)]"
-              >
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-stone-100 text-sm">
-                  {a.icon}
-                </span>
+              <Link key={a.label} href={a.href}
+                className="flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium text-stone-700 hover:bg-[var(--rc-gold-soft)]">
                 {a.label}
+                <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${a.n ? "bg-amber-100 text-amber-900" : "bg-stone-100 text-stone-400"}`}>
+                  {a.n ?? "—"}
+                </span>
               </Link>
             ))}
           </div>

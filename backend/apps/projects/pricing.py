@@ -411,6 +411,8 @@ def colour_options_for_project(project, group=None, include_empty: bool = False)
             "group_id": f.group_id,
             "group_key": getattr(f.group, "key", ""),
             "group_name": f.group.name,
+            "phase": _colour_phase(f.group),
+            "locked_reason": colour_phase_block(project, f.group),
             "status": resolved["state"],
             "state": resolved["state"],
             "price": resolved["unit_price_inc_gst"] or 0,
@@ -825,6 +827,8 @@ def _reprice_items_for_colour_impl(project, finish) -> list[dict]:
     for item in items:
         if getattr(item, "is_approved", False):
             continue  # approved lines are locked; changes go through variations
+        if item.price_source == "manual" and project.upgrade_requests.filter(line=item).exists():
+            continue  # the office priced this request
         if is_excepted(item, exceptions):
             continue  # the office allowed a different finish here
         variant = CatalogProductVariant.objects.filter(
@@ -874,13 +878,14 @@ def _apply_linked_groups(project, finish) -> list[str]:
     applied = []
     for other in finish.group.linked_groups.filter(is_active=True):
         match = ColourFinish.objects.filter(group=other, slug=finish.slug, is_active=True).first()
-        if match is None:
+        if match is None or colour_phase_block(project, other):
             continue
         res = resolve_selection(project, colour=match)
         if res["state"] == "unavailable":
             continue
         cur = ProjectColourSelection.objects.filter(project=project, colour_group=other).first()
-        if cur is not None and cur.is_locked and cur.colour_finish_id != match.id:
+        if cur is not None and cur.colour_finish_id != match.id and (
+                cur.is_locked or colour_under_review(project, other)):
             continue
         ProjectColourSelection.objects.update_or_create(
             project=project, colour_group=other,
@@ -911,7 +916,7 @@ def _recompute_lump_sums_impl(project) -> None:
     )
     clusters = _group_clusters([x.colour_group_id for x in sels])
     seen = set()
-    for pcs in sels:
+    for pcs in sorted(sels, key=lambda x: not (x.is_locked and x.lump_sum_charged > 0)):
         key = (clusters[pcs.colour_group_id], pcs.colour_finish.slug)
         res = resolve_selection(project, colour=pcs.colour_finish)
         full = _money(res["unit_price_inc_gst"] or 0) if res["state"] != "unavailable" else ZERO
@@ -996,6 +1001,22 @@ def colour_preview(project, finish) -> dict:
     }
 
 
+def colour_under_review(project, group) -> bool:
+    """True once the office or client is reviewing prices that include this group's colour."""
+    from apps.projects.models import SelectionPhaseRun
+    return SelectionPhaseRun.objects.filter(
+        project=project, phase=_colour_phase(group),
+        status__in=("submitted", "awaiting_signature")).exists()
+
+
+def colour_phase_block(project, group) -> str:
+    """Why this group's colour cannot be chosen yet ('' when its phase is open)."""
+    from apps.projects.workflow import phase_access_for_project
+    phase = _colour_phase(group)
+    row = next((r for r in phase_access_for_project(project) if r["phase"] == phase), None)
+    return (row["reason"] or "Not open yet") if row and row["state"] == "locked" else ""
+
+
 def confirm_colour(project, colour_finish_id: int, actor=None) -> dict:
     from apps.projects.models import ColourFinish, ProjectColourSelection
 
@@ -1005,12 +1026,17 @@ def confirm_colour(project, colour_finish_id: int, actor=None) -> dict:
         finish = ColourFinish.objects.select_related("group").get(pk=colour_finish_id, is_active=True)
     except ColourFinish.DoesNotExist:
         raise ValueError("Colour not found.")
+    blocked = colour_phase_block(project, finish.group)
+    if blocked:
+        raise ValueError(blocked)
     resolved = resolve_selection(project, colour=finish)
     if resolved["state"] == "unavailable":
         raise ValueError(resolved.get("message") or "Not part of your package.")
     existing = ProjectColourSelection.objects.filter(project=project, colour_group=finish.group).first()
     if existing is not None and existing.is_locked and existing.colour_finish_id != finish.id:
         raise ValueError("This colour is locked. Changing it now needs a formal variation.")
+    if (existing is None or existing.colour_finish_id != finish.id) and colour_under_review(project, finish.group):
+        raise ValueError("Your selections are being reviewed. Ask our office to send them back before changing colour.")
     lump = _money(resolved["unit_price_inc_gst"] or 0)
     pcs, created = ProjectColourSelection.objects.update_or_create(
         project=project,

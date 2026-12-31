@@ -104,8 +104,8 @@ class CatalogProductSerializer(serializers.ModelSerializer):
         if sub is not None:
             cat = attrs.get("selection_category", getattr(self.instance, "selection_category", None))
             if cat is None:
-                attrs["selection_category"] = sub.parent
-            elif getattr(sub, "parent_id", None) and sub.parent_id != cat.pk:
+                attrs["selection_category"] = sub.lineage()[-1]
+            elif sub.parent_id and cat.pk not in [c.pk for c in sub.lineage()[1:]]:
                 raise serializers.ValidationError(
                     {"subcategory": "Subcategory must belong to the selected category."}
                 )

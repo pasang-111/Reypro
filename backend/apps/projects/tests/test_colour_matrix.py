@@ -132,3 +132,22 @@ class LinkedGroupTests(ColourMatrixTests):
         self.assertEqual(len(pv["products"]), 3)
         self.assertEqual(pv["totals"]["included"], 3)
         self.assertEqual(colour_preview(self.project, self.gold)["totals"]["unavailable"], 3)
+
+
+def _approve_sof(project):
+    """Internal colours open only after SOF is approved."""
+    from apps.projects.models import ApprovalStage
+    from apps.projects.phase_utils import PHASE_TO_STAGE
+    ApprovalStage.objects.update_or_create(
+        project=project, stage_key=PHASE_TO_STAGE["sof"], defaults={"status": "approved"})
+
+
+_base_setup = ColourMatrixTests.setUp
+
+
+def _setup_with_sof(self):
+    _base_setup(self)
+    _approve_sof(self.project)
+
+
+ColourMatrixTests.setUp = _setup_with_sof

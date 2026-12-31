@@ -5,6 +5,7 @@
  * Phase tabs → Top category → Subcategory → Products (multi-image) → Cart → Submit
  */
 
+import { descendants } from "@/lib/categoryTree";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, formatMoney, cn, mediaUrl, swrFetch, peekCache } from "@/lib/api";
 import {
@@ -266,9 +267,7 @@ export function SelectionStudio({
 
   const subCategories = useMemo(() => {
     if (!activeTopId) return [];
-    return categories
-      .filter((c) => c.parent === activeTopId)
-      .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.label.localeCompare(b.label));
+    return descendants(categories, activeTopId);
   }, [categories, activeTopId]);
 
   const activeTop = topCategories.find((c) => c.id === activeTopId) || null;
@@ -286,7 +285,7 @@ export function SelectionStudio({
           (p.sku || "").toLowerCase().includes(q);
         if (!hit) return false;
       }
-      if (activeSubId) return p.subId === activeSubId;
+      if (activeSubId) return p.subId === activeSubId || descendants(categories, activeSubId).some((s) => s.id === p.subId);
       if (activeTopId) {
         return (
           p.catId === activeTopId ||
@@ -584,7 +583,7 @@ export function SelectionStudio({
                 />
               ) : (
                 topCategories.map((cat) => {
-                  const subs = categories.filter((c) => c.parent === cat.id);
+                  const subs = descendants(categories, cat.id);
                   const prodCount = products.filter(
                     (p) =>
                       p.selection_category === cat.id ||

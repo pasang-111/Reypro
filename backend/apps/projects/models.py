@@ -280,11 +280,44 @@ class SelectionCategory(models.Model):
             models.Index(fields=["parent", "phase"]),
         ]
 
+    MAX_DEPTH = 5
+
+    def lineage(self):
+        """This category followed by each ancestor, up to the root."""
+        chain, node = [], self
+        while node is not None and node.pk not in [c.pk for c in chain]:
+            chain.append(node)
+            node = node.parent
+        return chain
+
+    def height(self):
+        """Levels in this subtree, counting itself."""
+        kids = list(self.children.all()) if self.pk else []
+        return 1 + max((k.height() for k in kids), default=0)
+
+    def refile(self):
+        """After a move: keep the subtree in one phase/brand and point items at the new root."""
+        root = self.lineage()[-1]
+        nodes, queue = [self], [self]
+        while queue:
+            for kid in queue.pop().children.all():
+                SelectionCategory.objects.filter(pk=kid.pk).update(phase=self.phase, brand=self.brand_id)
+                nodes.append(kid)
+                queue.append(kid)
+        for node in nodes:
+            sub_id = None if node.pk == root.pk else node.pk
+            for qs in (CatalogProduct.objects.all(), SelectionCategoryItem.objects.filter(is_approved=False)):
+                qs.filter(models.Q(subcategory_id=node.pk) | models.Q(
+                    subcategory__isnull=True, selection_category_id=node.pk)).update(
+                    selection_category_id=root.pk, subcategory_id=sub_id)
+
     def clean(self):
         from django.core.exceptions import ValidationError
         if self.parent_id:
-            if self.parent.parent_id:
-                raise ValidationError({"parent": "Subcategories cannot have children (max depth 2)."})
+            if self.pk and self.pk in [c.pk for c in self.parent.lineage()]:
+                raise ValidationError({"parent": "A category cannot sit inside itself."})
+            if len(self.parent.lineage()) + self.height() > self.MAX_DEPTH:
+                raise ValidationError({"parent": f"Categories can be {self.MAX_DEPTH} levels deep at most."})
             if self.parent.phase != self.phase:
                 raise ValidationError({"parent": "Parent must share the same phase."})
             if self.parent.brand_id != self.brand_id:
@@ -2028,3 +2061,21 @@ class ColourChange(models.Model):
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class SelectionUpgradeRequest(models.Model):
+    """A client asking for something outside their package or chosen colour."""
+
+    project = models.ForeignKey(ReyproProject, on_delete=models.CASCADE, related_name="upgrade_requests")
+    product = models.ForeignKey("projects.CatalogProduct", on_delete=models.PROTECT, related_name="+")
+    colour_finish = models.ForeignKey(ColourFinish, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    quantity = models.PositiveIntegerField(default=1)
+    note = models.CharField(max_length=500, blank=True, default="")
+    status = models.CharField(max_length=10, default="pending", db_index=True)  # pending | approved | declined
+    price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)  # each, incl. GST
+    office_note = models.CharField(max_length=500, blank=True, default="")
+    line = models.ForeignKey(SelectionCategoryItem, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]

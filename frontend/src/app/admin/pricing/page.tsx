@@ -1,5 +1,6 @@
 "use client";
 
+import { OfficeUpgradeRequests } from "@/components/selections/UpgradeRequests";
 import { ColourChangeOffice } from "@/components/admin/ColourChangeOffice";
 import { ColourException } from "@/components/admin/ColourException";
 import { useEffect, useRef, useState } from "react";
@@ -119,15 +120,15 @@ export default function PricingPage() {
 
   function act(phase: string, action: string) {
     let notes = "";
-    if (action === "request_changes") {
-      const answer = window.prompt("What should the client change?");
-      if (answer === null) return;
+    if (action === "request_changes" || action === "reject") {
+      const answer = window.prompt(action === "reject" ? "Why are you rejecting these selections? (required)" : "What should the client change?");
+      if (answer === null || !answer.trim()) return;
       notes = answer;
     } else if (!window.confirm("Approve these prices and submit them to the client to sign?")) return;
     run(async () => {
       if (action === "approve") await saveDrafts();
       await apiFetch(`${base}/selection-lifecycle/`, { method: "POST", body: JSON.stringify({ phase, action, notes }) });
-      return action === "approve" ? "Submitted. The invoice is raised when the client signs." : "Sent back to the client.";
+      return action === "approve" ? "Submitted. The invoice is raised when the client signs." : action === "reject" ? "Rejected. The client has been told why." : "Sent back to the client.";
     });
   }
 
@@ -159,6 +160,7 @@ export default function PricingPage() {
       {desk && !desk.gst_ready && <p className="mb-4 text-sm text-rose-700">Set the GST rate in Settings before invoicing.</p>}
 
       {desk && <ColourChangeOffice projectId={projectId} />}
+      {desk && <OfficeUpgradeRequests key={projectId} projectId={Number(projectId)} onDecided={() => load(projectId)} />}
 
       {desk?.phases.map((p) => {
         const missing = p.lines.filter((l) => (drafts[l.id]?.unit_price ?? l.unit_price ?? "") === "").length;
@@ -222,6 +224,9 @@ export default function PricingPage() {
                 {p.status === "submitted" && missing > 0 && <span className="text-xs text-rose-700">{missing} still need a price</span>}
                 {["submitted", "awaiting_signature"].includes(p.status) && (
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => act(p.phase, "request_changes")}>Request changes</Button>
+                )}
+                {["submitted", "awaiting_signature"].includes(p.status) && (
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => act(p.phase, "reject")}>Reject</Button>
                 )}
                 {p.status === "submitted" && (
                   <Button size="sm" disabled={busy || missing > 0} onClick={() => act(p.phase, "approve")}>Approve and submit to client</Button>

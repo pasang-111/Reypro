@@ -1,5 +1,8 @@
 "use client";
 
+import { descendants } from "@/lib/categoryTree";
+import { ClientUpgradeRequests } from "./UpgradeRequests";
+import { PhaseColourBar } from "./PhaseColourBar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ClientLuxuryShell } from "@/components/client/ClientLuxuryShell";
@@ -66,6 +69,7 @@ type MarketProduct = ProductCardData & {
   /** Legacy string list of finish names (derived from finishOptions / colour_options) */
   finishes?: string[];
   activeColour?: string;
+  offColour?: boolean;
   colourUpgrade?: number;
   sku?: string;
   specs?: string[];
@@ -154,7 +158,9 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
         image_urls: Array.isArray(f.image_urls) ? f.image_urls.map((u: string) => mediaUrl(u)).filter(Boolean) : undefined,
       }))
     : undefined;
-  const finishNames = finishOpts?.map((f: any) => f.name) || colours;
+  const chosen: string = (p as any).confirmed_colour?.name || "";
+  const matching = chosen ? finishOpts?.filter((f: any) => f.name === chosen) : undefined;
+  const finishNames = matching?.length ? [chosen] : finishOpts?.map((f: any) => f.name) || colours;
 
   return {
     id: p.id,
@@ -163,7 +169,8 @@ function mapCard(p: CatalogRow, phase: SelectionPhase): MarketProduct {
     imageUrl: mediaUrl(p.display_image_url || p.image_url || ""),
     images: images.length ? images : undefined,
     finishes: finishNames.length ? finishNames : undefined,
-    finishOptions: finishOpts,
+    finishOptions: matching?.length ? matching : finishOpts,
+    offColour: !!finishOpts?.length && matching?.length === 0,
     activeColour: (p as any).confirmed_colour?.name || finishNames[0],
     inclusion,
     upgradePrice: inclusion === "upgrade" && price ? price : undefined,
@@ -372,9 +379,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
 
   const subCategories = useMemo(() => {
     if (!activeTopId) return [];
-    return categories
-      .filter((c) => c.parent === activeTopId)
-      .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.label.localeCompare(b.label));
+    return descendants(categories, activeTopId);
   }, [categories, activeTopId]);
 
   const activeTop = topCategories.find((c) => c.id === activeTopId) || null;
@@ -550,7 +555,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
   const locked = !!(phaseAccess?.state === "locked" || phaseAccess?.is_locked);
   const sofFree = phasePricingMode(phase) === "none";
 
-  const subsOf = (id: number) => categories.filter((c) => c.parent === id);
+  const subsOf = (id: number) => descendants(categories, id);
   const isChosen = (p: MarketProduct) => {
     const slot = slotKeyFor(p);
     const pid = Number(p.id);
@@ -565,8 +570,9 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
     return i < 0 ? order.length : i;
   };
   const visible = products
+    .filter((p) => !p.offColour || selectionMeta[Number(p.id)])
     .filter((p) => {
-      if (activeSubId && p.subId !== activeSubId) return false;
+      if (activeSubId && p.subId !== activeSubId && !subsOf(activeSubId).some((s) => s.id === p.subId)) return false;
       if (!activeSubId && activeTopId && p.catId !== activeTopId && !subsOf(activeTopId).some((s) => s.id === p.subId))
         return false;
       const slot = slotKeyFor(p);
@@ -657,6 +663,8 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
           </div>
         )}
       </div>
+
+      {projectId && <PhaseColourBar projectId={projectId} phase={phase} />}
 
       {toast && (
         <div role="status" className="fixed bottom-6 left-1/2 z-[70] -translate-x-1/2 rounded-full bg-stone-900 px-5 py-2.5 text-sm text-white shadow-lg">
@@ -766,6 +774,7 @@ export function PhaseMarketplace({ phase }: { phase: SelectionPhase }) {
       {detail && (
         <ProductDetail p={detail} {...choiceProps(detail)} initialColour={detailColour} onClose={closeDetail} />
       )}
+      {projectId && <ClientUpgradeRequests projectId={projectId} phase={phase} products={products} />}
     </ClientLuxuryShell>
   );
 }

@@ -17,6 +17,8 @@ type ColourOption = {
   group_id?: number;
   group_key?: string;
   group_name?: string;
+  phase?: string;
+  locked_reason?: string;
 };
 type Confirmed = { group_key: string; group_name: string; finish_id: number; colour_name: string; lump_sum: number };
 type Preview = {
@@ -194,6 +196,10 @@ export default function ColourStudioPage() {
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h2 className="font-semibold text-stone-900">{g.name}</h2>
+                      <p className="text-xs font-semibold text-stone-500">
+                        {g.options[0]?.phase === "sof" ? "Exterior (SOF)" : "Interior (Internal)"}
+                        {g.options[0]?.locked_reason ? ` · 🔒 ${g.options[0].locked_reason}` : ""}
+                      </p>
                       {conf && (
                         <p className="mt-0.5 text-xs text-stone-500">
                           Confirmed: <b>{conf.colour_name}</b>
@@ -216,7 +222,7 @@ export default function ColourStudioPage() {
                         <button
                           key={c.id}
                           type="button"
-                          disabled={locked || isUnavailable || saving}
+                          disabled={locked || isUnavailable || saving || !!c.locked_reason}
                           onClick={() => pick(g.key, c)}
                           className={cn(
                             "relative flex flex-col overflow-hidden rounded-xl border text-left transition",

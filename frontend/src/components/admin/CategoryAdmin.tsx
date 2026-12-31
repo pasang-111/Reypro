@@ -1,5 +1,6 @@
 "use client";
 
+import { descendants } from "@/lib/categoryTree";
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { apiFetch, cn, peekCache, storeCache } from "@/lib/api";
 import {
@@ -522,11 +523,12 @@ export function CategoryAdmin() {
               >
                 <option value="">— Top level —</option>
                 {items
+                  .filter((c) => !c.parent)
+                  .flatMap((t) => [t, ...descendants(items, t.id, `${t.label} › `)])
                   .filter(
                     (c) =>
                       normalizePhase(c.phase) === form.phase &&
-                      !c.parent &&
-                      (!editing || c.id !== editing.id)
+                      (!editing || (c.id !== editing.id && !descendants(items, editing.id).some((d) => d.id === c.id)))
                   )
                   .map((c) => (
                     <option key={c.id} value={c.id}>

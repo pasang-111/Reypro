@@ -151,6 +151,30 @@ def office_request_changes(project, phase: str, *, notes: str = "", actor=None) 
     return run
 
 
+@transaction.atomic
+def office_reject(project, phase: str, *, reason: str = "", actor=None) -> SelectionPhaseRun:
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("Give a reason for rejecting.")
+    run = get_or_create_run(project, phase)
+    if run.status not in ("submitted", "awaiting_signature"):
+        raise ValueError("Only selections under review can be rejected.")
+    from apps.projects.invoicing import billed_item_ids, void_zero_invoice
+    void_zero_invoice(project, run.phase, actor=actor, reason="Selections rejected")
+    _lines(project, run.phase).filter(is_approved=False).exclude(
+        pk__in=billed_item_ids(project)).exclude(selection_status__in=GOODS_MOVING).update(
+        selection_status="cancelled")
+    run.status, run.cancel_reason, run.office_notes = "cancelled", reason[:255], reason
+    run.client_signed_name, run.client_signed_at, run.invoice = "", None, None
+    run.save()
+    _set_stage(project, run.phase, status="revision_requested", is_locked=False, feedback=reason)
+    _audit(actor, project, "selection.reject", run, reason=reason)
+
+    from apps.projects.notify import notify_client
+    notify_client(project, run.phase, title="Your selections were rejected", body=reason)
+    return run
+
+
 def _approve_lines(project, run, actor, status):
     fields = {"is_approved": True, "approved_at": timezone.now(), "approved_by": actor,
               "selection_status": status}
@@ -161,7 +185,10 @@ def _approve_lines(project, run, actor, status):
         pk__in=billed_item_ids(project)).update(**fields)
     _set_stage(project, run.phase, status="approved", is_locked=True,
                reviewed_at=timezone.now(), reviewed_by=actor, lock_override="")
-    ProjectColourSelection.objects.filter(project=project, is_locked=False).update(is_locked=True)
+    from apps.projects.pricing import _colour_phase
+    ids = [s.pk for s in ProjectColourSelection.objects.filter(project=project, is_locked=False)
+           .select_related("colour_group") if _colour_phase(s.colour_group) == run.phase]
+    ProjectColourSelection.objects.filter(pk__in=ids).update(is_locked=True)
     # open the next phase
     if run.phase == "sof":
         ApprovalStage.objects.filter(

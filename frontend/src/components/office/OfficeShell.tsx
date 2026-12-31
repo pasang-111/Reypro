@@ -14,10 +14,10 @@ type NavItem = { href: string; label: string; icon: string; section?: string };
 const NAV: NavItem[] = [
   // M1 readiness & overview
   { href: "/admin", label: "Dashboard", icon: "◈", section: "Overview" },
-  { href: "/admin/readiness", label: "System Readiness", icon: "●", section: "Overview" },
   { href: "/admin/project", label: "Projects", icon: "⌂", section: "Overview" },
   { href: "/admin/clients", label: "Clients", icon: "👤", section: "Overview" },
   { href: "/admin/approvals", label: "Selection Approvals", icon: "✓", section: "Overview" },
+  { href: "/admin/upgrades", label: "Upgrade Requests", icon: "↑", section: "Overview" },
   // Marketplace & catalogue (M2/M4)
   { href: "/supervisor/selections", label: "Selection Studio", icon: "◇", section: "Marketplace" },
   { href: "/admin/products", label: "Product Catalogue", icon: "▣", section: "Marketplace" },
@@ -27,15 +27,12 @@ const NAV: NavItem[] = [
   { href: "/admin/colours", label: "Colour & Finish", icon: "◐", section: "Marketplace" },
   // Contracts & workflow (M3/M6/M7/M9)
   { href: "/admin/contracts", label: "Contracts", icon: "▤", section: "Contracts" },
-  { href: "/admin/workflows", label: "Workflow Builder", icon: "⇄", section: "Contracts" },
   // Finance & ops (M10/M11)
   { href: "/admin/pricing", label: "Pricing", icon: "#", section: "Finance" },
   { href: "/admin/invoices", label: "Invoices & Payments", icon: "$", section: "Finance" },
   { href: "/admin/deadlines", label: "Deadlines & Claims", icon: "◷", section: "Finance" },
   { href: "/admin/suppliers", label: "Suppliers", icon: "◎", section: "Procurement" },
   // Integrity & settings (M1/M11)
-  { href: "/admin/integrity", label: "Selection Integrity", icon: "◎", section: "Integrity" },
-  { href: "/admin/contributions", label: "Client Contributions", icon: "✎", section: "Integrity" },
   { href: "/admin/audit", label: "Audit Log", icon: "☰", section: "Integrity" },
   { href: "/admin/legacy", label: "Legacy Assistant", icon: "↺", section: "Integrity" },
   { href: "/admin/settings", label: "System Settings", icon: "⚙", section: "Settings" },

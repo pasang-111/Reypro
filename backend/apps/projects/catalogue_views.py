@@ -597,3 +597,101 @@ class CopyPackageView(APIView):
         ).values_list("product_id", flat=True))
         sync_product_access(pids | vpids)
         return Response({"created": created, "updated": updated})
+
+
+class ProductInsightsView(APIView):
+    """Per product: state in each package, and which clients chose it on which package."""
+
+    permission_classes = [permissions.IsAuthenticated, IsOffice]
+
+    def get(self, request):
+        from apps.projects.models import SelectionCategoryItem
+        from apps.projects.pricing import project_package_or_mirror
+        from apps.projects.selection_lifecycle_views import _project
+
+        out = {}
+        entry = lambda pid: out.setdefault(pid, {"packages": {}, "clients": []})
+        for r in PackageAvailability.objects.filter(target_type="product").select_related("package"):
+            if r.package.is_active:
+                entry(r.target_id)["packages"][r.package.name] = r.state
+        seen, projects = set(), {}
+        lines = SelectionCategoryItem.objects.filter(catalog_product__isnull=False).exclude(
+            selection_status="cancelled").select_related("project")
+        for line in lines:
+            key = (line.catalog_product_id, line.project_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            if line.project_id not in projects:
+                visible = _project(request, line.project_id) is not None
+                projects[line.project_id] = (
+                    {"project": line.project.title, "package": project_package_or_mirror(line.project) or ""}
+                    if visible else None)
+            if projects[line.project_id]:
+                entry(line.catalog_product_id)["clients"].append(projects[line.project_id])
+        return Response(out)
+
+
+class BulkProjectExceptionView(APIView):
+    """Set or clear a project-only rule for many products across many projects.
+
+    POST {project_ids, product_ids, override: included|upgrade|unavailable|reset, price, reason}
+    """
+
+    permission_classes = [permissions.IsAuthenticated, IsOffice]
+
+    def post(self, request):
+        from decimal import Decimal, InvalidOperation
+
+        from apps.projects.catalog_cache import bump_catalog_version
+        from apps.projects.models import ProjectContractException, ReyproProject
+        from apps.projects.pricing import active_contract, sync_product_access
+        from apps.projects.selection_lifecycle_views import _project
+
+        data = request.data
+        override, reason = data.get("override"), str(data.get("reason") or "").strip()
+        try:
+            project_ids = [int(i) for i in data.get("project_ids") or []]
+            product_ids = [int(i) for i in data.get("product_ids") or []]
+            price = Decimal(str(data.get("price"))) if override == "upgrade" else None
+        except (TypeError, ValueError, InvalidOperation):
+            return Response({"detail": "Check the projects, products and price."}, status=400)
+        if override not in ("included", "upgrade", "unavailable", "reset"):
+            return Response({"detail": "Choose a rule."}, status=400)
+        if price is not None and not (price.is_finite() and price > 0):
+            return Response({"detail": "Enter a price above zero."}, status=400)
+        if not project_ids or not product_ids or (override != "reset" and not reason):
+            return Response({"detail": "Projects, products and a reason are required."}, status=400)
+
+        products = list(CatalogProduct.objects.filter(pk__in=product_ids))
+        targets = [("product", p.id) for p in products] + [
+            ("variant", v) for v in CatalogProductVariant.objects.filter(
+                product__in=products).values_list("id", flat=True)]
+        done, skipped = 0, []
+        with transaction.atomic():
+            for pid in project_ids:
+                project = ReyproProject.objects.filter(pk=pid).first()
+                if not project or _project(request, pid) is None:
+                    continue
+                contract = active_contract(project)
+                if not contract:
+                    skipped.append(project.title)
+                    continue
+                for kind, tid in targets:
+                    ProjectContractException.objects.filter(
+                        contract=contract, target_type=kind, target_id=tid).delete()
+                    if override != "reset":
+                        ProjectContractException.objects.create(
+                            contract=contract, target_type=kind, target_id=tid, override=override,
+                            custom_price_inc_gst=price, reason=reason, approved_by=request.user)
+                if override in ("included", "upgrade"):
+                    for p in products:
+                        p.projects.add(project)
+                AuditLog.objects.create(
+                    actor=request.user, project=project, action="contract.exception_bulk",
+                    entity_type="ProjectContract", entity_id=str(contract.id),
+                    after={"override": override, "products": product_ids}, reason=reason)
+                done += 1
+        bump_catalog_version()
+        sync_product_access([p.id for p in products])
+        return Response({"projects": done, "skipped": skipped})
